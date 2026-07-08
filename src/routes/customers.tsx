@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Search, Plus, Star, TrendingUp, Phone, Mail, X, Edit2, Gift } from 'lucide-react';
+import { Search, Plus, Star, TrendingUp, Phone, Mail, X, Edit2, Gift, AlertCircle, Loader } from 'lucide-react';
 import { getAllCustomers, saveCustomer, generateId, getLoyaltyTransactionsByCustomer, saveLoyaltyTransaction } from '../lib/db';
 import { syncInsertCustomer, syncUpdateCustomer, syncInsertLoyaltyTransaction } from '../lib/sync';
+import { ActionButton } from '../components/ActionButton';
 import type { Customer, LoyaltyTransaction } from '../lib/types';
 
 export function CustomersPage() {
@@ -14,6 +15,10 @@ export function CustomersPage() {
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [redeemPoints, setRedeemPoints] = useState('');
   const [showRedeem, setShowRedeem] = useState(false);
+  const [isAddingCustomer, setIsAddingCustomer] = useState(false);
+  const [isUpdatingCustomer, setIsUpdatingCustomer] = useState(false);
+  const [isRedeemingPoints, setIsRedeemingPoints] = useState(false);
+  const [operationError, setOperationError] = useState('');
 
   useEffect(() => {
     loadCustomers();
@@ -35,38 +40,58 @@ export function CustomersPage() {
   const handleAddCustomer = async () => {
     if (!newCustomer.name) return;
 
-    const customer: Customer = {
-      id: generateId(),
-      name: newCustomer.name,
-      phone: newCustomer.phone,
-      email: newCustomer.email,
-      loyalty_points: 0,
-      total_spent: 0,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      sync_status: 'pending',
-    };
+    setIsAddingCustomer(true);
+    setOperationError('');
+    try {
+      const customer: Customer = {
+        id: generateId(),
+        name: newCustomer.name,
+        phone: newCustomer.phone,
+        email: newCustomer.email,
+        loyalty_points: 0,
+        total_spent: 0,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        sync_status: 'pending',
+      };
 
-    await saveCustomer(customer);
-    syncInsertCustomer(customer);
-    setNewCustomer({ name: '', phone: '', email: '' });
-    setShowAddModal(false);
-    loadCustomers();
+      await saveCustomer(customer);
+      syncInsertCustomer(customer);
+      setNewCustomer({ name: '', phone: '', email: '' });
+      setShowAddModal(false);
+      loadCustomers();
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to add customer';
+      setOperationError(errorMessage);
+      console.error('[v0] Add customer error:', error);
+    } finally {
+      setIsAddingCustomer(false);
+    }
   };
 
   const handleUpdateCustomer = async () => {
     if (!editingCustomer) return;
 
-    const updated = {
-      ...editingCustomer,
-      updated_at: new Date().toISOString(),
-      sync_status: 'pending' as const,
-    };
+    setIsUpdatingCustomer(true);
+    setOperationError('');
+    try {
+      const updated = {
+        ...editingCustomer,
+        updated_at: new Date().toISOString(),
+        sync_status: 'pending' as const,
+      };
 
-    await saveCustomer(updated);
-    syncUpdateCustomer(updated);
-    setEditingCustomer(null);
-    loadCustomers();
+      await saveCustomer(updated);
+      syncUpdateCustomer(updated);
+      setEditingCustomer(null);
+      loadCustomers();
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to update customer';
+      setOperationError(errorMessage);
+      console.error('[v0] Update customer error:', error);
+    } finally {
+      setIsUpdatingCustomer(false);
+    }
   };
 
   const handleViewCustomer = async (customer: Customer) => {
@@ -80,41 +105,51 @@ export function CustomersPage() {
 
     const points = parseInt(redeemPoints);
     if (points > showDetails.loyalty_points) {
-      alert('Not enough points');
+      setOperationError('Not enough loyalty points');
       return;
     }
 
-    const now = new Date().toISOString();
-    const updated = {
-      ...showDetails,
-      loyalty_points: showDetails.loyalty_points - points,
-      updated_at: now,
-      sync_status: 'pending' as const,
-    };
+    setIsRedeemingPoints(true);
+    setOperationError('');
+    try {
+      const now = new Date().toISOString();
+      const updated = {
+        ...showDetails,
+        loyalty_points: showDetails.loyalty_points - points,
+        updated_at: now,
+        sync_status: 'pending' as const,
+      };
 
-    await saveCustomer(updated);
-    syncUpdateCustomer(updated);
+      await saveCustomer(updated);
+      syncUpdateCustomer(updated);
 
-    const loyaltyTx: LoyaltyTransaction = {
-      id: generateId(),
-      customer_id: showDetails.id,
-      points: points,
-      transaction_type: 'redeemed',
-      source: 'redemption',
-      created_at: now,
-      sync_status: 'pending',
-    };
+      const loyaltyTx: LoyaltyTransaction = {
+        id: generateId(),
+        customer_id: showDetails.id,
+        points: points,
+        transaction_type: 'redeemed',
+        source: 'redemption',
+        created_at: now,
+        sync_status: 'pending',
+      };
 
-    await saveLoyaltyTransaction(loyaltyTx);
-    syncInsertLoyaltyTransaction(loyaltyTx);
+      await saveLoyaltyTransaction(loyaltyTx);
+      syncInsertLoyaltyTransaction(loyaltyTx);
 
-    setShowDetails(updated);
-    setRedeemPoints('');
-    setShowRedeem(false);
+      setShowDetails(updated);
+      setRedeemPoints('');
+      setShowRedeem(false);
 
-    const history = await getLoyaltyTransactionsByCustomer(showDetails.id);
-    setLoyaltyHistory(history.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
-    loadCustomers();
+      const history = await getLoyaltyTransactionsByCustomer(showDetails.id);
+      setLoyaltyHistory(history.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()));
+      loadCustomers();
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to redeem points';
+      setOperationError(errorMessage);
+      console.error('[v0] Redeem points error:', error);
+    } finally {
+      setIsRedeemingPoints(false);
+    }
   };
 
   const topCustomers = useMemo(() => {
@@ -314,13 +349,20 @@ export function CustomersPage() {
             </div>
 
             <div className="space-y-4">
+              {operationError && (
+                <div className="flex items-center gap-2 p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-300">
+                  <AlertCircle size={20} />
+                  <span>{operationError}</span>
+                </div>
+              )}
               <div>
                 <label className="text-sm text-slate-400 block mb-2">Name *</label>
                 <input
                   type="text"
                   value={newCustomer.name}
                   onChange={(e) => setNewCustomer({ ...newCustomer, name: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  disabled={isAddingCustomer}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
@@ -329,7 +371,8 @@ export function CustomersPage() {
                   type="tel"
                   value={newCustomer.phone}
                   onChange={(e) => setNewCustomer({ ...newCustomer, phone: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  disabled={isAddingCustomer}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
@@ -338,17 +381,21 @@ export function CustomersPage() {
                   type="email"
                   value={newCustomer.email}
                   onChange={(e) => setNewCustomer({ ...newCustomer, email: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  disabled={isAddingCustomer}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
 
-              <button
+              <ActionButton
                 onClick={handleAddCustomer}
+                loading={isAddingCustomer}
+                loadingText="Adding..."
                 disabled={!newCustomer.name}
-                className="w-full py-3 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition disabled:opacity-50"
+                variant="primary"
+                fullWidth
               >
                 Add Customer
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>
@@ -366,13 +413,20 @@ export function CustomersPage() {
             </div>
 
             <div className="space-y-4">
+              {operationError && (
+                <div className="flex items-center gap-2 p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-300">
+                  <AlertCircle size={20} />
+                  <span>{operationError}</span>
+                </div>
+              )}
               <div>
                 <label className="text-sm text-slate-400 block mb-2">Name *</label>
                 <input
                   type="text"
                   value={editingCustomer.name}
                   onChange={(e) => setEditingCustomer({ ...editingCustomer, name: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  disabled={isUpdatingCustomer}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
@@ -381,7 +435,8 @@ export function CustomersPage() {
                   type="tel"
                   value={editingCustomer.phone || ''}
                   onChange={(e) => setEditingCustomer({ ...editingCustomer, phone: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  disabled={isUpdatingCustomer}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
@@ -390,17 +445,21 @@ export function CustomersPage() {
                   type="email"
                   value={editingCustomer.email || ''}
                   onChange={(e) => setEditingCustomer({ ...editingCustomer, email: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  disabled={isUpdatingCustomer}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
 
-              <button
+              <ActionButton
                 onClick={handleUpdateCustomer}
+                loading={isUpdatingCustomer}
+                loadingText="Updating..."
                 disabled={!editingCustomer.name}
-                className="w-full py-3 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition disabled:opacity-50"
+                variant="primary"
+                fullWidth
               >
                 Update Customer
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>
@@ -456,27 +515,41 @@ export function CustomersPage() {
                   </button>
                 ) : (
                   <div className="mt-3 space-y-2">
+                    {operationError && (
+                      <div className="flex items-center gap-2 p-2 bg-red-900/50 border border-red-700 rounded text-red-300 text-xs">
+                        <AlertCircle size={14} />
+                        <span>{operationError}</span>
+                      </div>
+                    )}
                     <input
                       type="number"
                       value={redeemPoints}
                       onChange={(e) => setRedeemPoints(e.target.value)}
                       placeholder="Points to redeem"
-                      className="w-full px-3 py-2 bg-slate-600 text-white rounded text-sm"
+                      disabled={isRedeemingPoints}
+                      className="w-full px-3 py-2 bg-slate-600 text-white rounded text-sm disabled:opacity-50 disabled:cursor-not-allowed"
                       max={showDetails.loyalty_points}
                     />
                     <div className="flex gap-2">
-                      <button
+                      <ActionButton
                         onClick={handleRedeemPoints}
-                        className="flex-1 py-2 bg-amber-600 text-white rounded text-sm"
+                        loading={isRedeemingPoints}
+                        loadingText="Redeeming..."
+                        disabled={!redeemPoints}
+                        variant="primary"
+                        size="sm"
+                        fullWidth
                       >
                         Redeem
-                      </button>
+                      </ActionButton>
                       <button
                         onClick={() => {
                           setShowRedeem(false);
                           setRedeemPoints('');
+                          setOperationError('');
                         }}
-                        className="px-3 py-2 bg-slate-600 text-white rounded text-sm"
+                        disabled={isRedeemingPoints}
+                        className="px-3 py-2 bg-slate-600 text-white rounded text-sm hover:bg-slate-500 transition disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         Cancel
                       </button>

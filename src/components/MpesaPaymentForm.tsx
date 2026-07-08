@@ -3,6 +3,7 @@
 
 import { useState, useEffect } from 'react';
 import { AlertCircle, Check, Phone, Loader, X } from 'lucide-react';
+import { ActionButton } from './ActionButton';
 import { getMpesaClient, type STKPushResponse } from '../lib/mpesa';
 import { startPolling, stopPolling, getPollingState } from '../lib/mpesa-webhook';
 import { completePayment, confirmPaymentManually, rejectPaymentManually, getPendingPaymentConfirmation, type PaymentConfirmationState } from '../lib/mpesa-payment-completion';
@@ -276,31 +277,26 @@ export function MpesaPaymentForm({
 
         {/* Action Buttons */}
         <div className="flex gap-3 pt-4">
-          <button
+          <ActionButton
             type="button"
             onClick={onCancel}
             disabled={isProcessing || externalProcessing}
-            className="flex-1 py-3 bg-slate-700 text-white rounded-lg hover:bg-slate-600 transition disabled:opacity-50"
+            variant="secondary"
+            fullWidth
           >
             Cancel
-          </button>
-          <button
+          </ActionButton>
+          <ActionButton
             type="submit"
-            disabled={!phoneNumber || isProcessing || externalProcessing}
-            className="flex-1 py-3 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition disabled:opacity-50 font-medium flex items-center justify-center gap-2"
+            disabled={!phoneNumber}
+            loading={isProcessing}
+            loadingText="Sending..."
+            variant="primary"
+            icon={<Check size={20} />}
+            fullWidth
           >
-            {isProcessing ? (
-              <>
-                <Loader size={20} className="animate-spin" />
-                Sending...
-              </>
-            ) : (
-              <>
-                <Check size={20} />
-                Send M-Pesa Prompt
-              </>
-            )}
-          </button>
+            Send M-Pesa Prompt
+          </ActionButton>
         </div>
       </form>
 
@@ -358,18 +354,20 @@ export function MpesaPaymentForm({
             {/* Manual Confirmation Buttons */}
             {showConfirmation && paymentStatus === 'completed' && completionMode === 'manual' && (
               <div className="space-y-3 mt-6 border-t border-slate-700 pt-4">
-                <button
+                <ActionButton
                   onClick={handleConfirmPayment}
-                  className="w-full py-3 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition font-medium"
+                  variant="primary"
+                  fullWidth
                 >
                   Confirm Payment
-                </button>
-                <button
+                </ActionButton>
+                <ActionButton
                   onClick={handleRejectPayment}
-                  className="w-full py-3 bg-red-600 text-white rounded-lg hover:bg-red-700 transition font-medium"
+                  variant="danger"
+                  fullWidth
                 >
                   Reject Payment
-                </button>
+                </ActionButton>
               </div>
             )}
 

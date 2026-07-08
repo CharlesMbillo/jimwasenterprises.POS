@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Search, Plus, Edit2, Package, AlertTriangle, X } from 'lucide-react';
+import { Search, Plus, Edit2, Package, AlertTriangle, X, AlertCircle, Loader } from 'lucide-react';
 import { getAllProducts, saveProduct, generateId } from '../lib/db';
 import { syncInsertProduct, syncUpdateProduct } from '../lib/sync';
+import { ActionButton } from '../components/ActionButton';
 import type { Product } from '../lib/types';
 
 export function ProductsPage() {
@@ -17,6 +18,10 @@ export function ProductsPage() {
     stock: '',
     category: '',
   });
+  const [isAddingProduct, setIsAddingProduct] = useState(false);
+  const [isUpdatingProduct, setIsUpdatingProduct] = useState(false);
+  const [isTogglingActive, setIsTogglingActive] = useState<string | null>(null);
+  const [operationError, setOperationError] = useState('');
 
   useEffect(() => {
     loadProducts();
@@ -46,53 +51,83 @@ export function ProductsPage() {
   const handleAddProduct = async () => {
     if (!newProduct.name || !newProduct.price) return;
 
-    const product: Product = {
-      id: generateId(),
-      name: newProduct.name,
-      sku: newProduct.sku || undefined,
-      price: parseFloat(newProduct.price),
-      cost: parseFloat(newProduct.cost) || 0,
-      stock: parseInt(newProduct.stock) || 0,
-      category: newProduct.category || undefined,
-      is_active: true,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      sync_status: 'pending',
-    };
+    setIsAddingProduct(true);
+    setOperationError('');
+    try {
+      const product: Product = {
+        id: generateId(),
+        name: newProduct.name,
+        sku: newProduct.sku || undefined,
+        price: parseFloat(newProduct.price),
+        cost: parseFloat(newProduct.cost) || 0,
+        stock: parseInt(newProduct.stock) || 0,
+        category: newProduct.category || undefined,
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        sync_status: 'pending',
+      };
 
-    await saveProduct(product);
-    syncInsertProduct(product);
-    setNewProduct({ name: '', sku: '', price: '', cost: '', stock: '', category: '' });
-    setShowAddModal(false);
-    loadProducts();
+      await saveProduct(product);
+      syncInsertProduct(product);
+      setNewProduct({ name: '', sku: '', price: '', cost: '', stock: '', category: '' });
+      setShowAddModal(false);
+      loadProducts();
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to add product';
+      setOperationError(errorMessage);
+      console.error('[v0] Add product error:', error);
+    } finally {
+      setIsAddingProduct(false);
+    }
   };
 
   const handleUpdateProduct = async () => {
     if (!editingProduct) return;
 
-    const updated = {
-      ...editingProduct,
-      updated_at: new Date().toISOString(),
-      sync_status: 'pending' as const,
-    };
+    setIsUpdatingProduct(true);
+    setOperationError('');
+    try {
+      const updated = {
+        ...editingProduct,
+        updated_at: new Date().toISOString(),
+        sync_status: 'pending' as const,
+      };
 
-    await saveProduct(updated);
-    syncUpdateProduct(updated);
-    setEditingProduct(null);
-    loadProducts();
+      await saveProduct(updated);
+      syncUpdateProduct(updated);
+      setEditingProduct(null);
+      loadProducts();
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to update product';
+      setOperationError(errorMessage);
+      console.error('[v0] Update product error:', error);
+    } finally {
+      setIsUpdatingProduct(false);
+    }
   };
 
   const handleToggleActive = async (product: Product) => {
-    const updated = {
-      ...product,
-      is_active: !product.is_active,
-      updated_at: new Date().toISOString(),
-      sync_status: 'pending' as const,
-    };
+    setIsTogglingActive(product.id);
+    setOperationError('');
+    try {
+      const updated = {
+        ...product,
+        is_active: !product.is_active,
+        updated_at: new Date().toISOString(),
+        sync_status: 'pending' as const,
+      };
 
-    await saveProduct(updated);
-    syncUpdateProduct(updated);
-    loadProducts();
+      await saveProduct(updated);
+      syncUpdateProduct(updated);
+      loadProducts();
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to toggle product status';
+      setOperationError(errorMessage);
+      console.error('[v0] Toggle active error:', error);
+    } finally {
+      setIsTogglingActive(null);
+    }
   };
 
   const totalValue = useMemo(() => {
@@ -272,14 +307,19 @@ export function ProductsPage() {
                     </button>
                     <button
                       onClick={() => handleToggleActive(product)}
+                      disabled={isTogglingActive === product.id}
                       className={`p-2 rounded transition ${
                         product.is_active
                           ? 'text-emerald-400 hover:bg-slate-600'
                           : 'text-red-400 hover:bg-slate-600'
-                      }`}
+                      } disabled:opacity-50 disabled:cursor-not-allowed`}
                       title={product.is_active ? 'Deactivate' : 'Activate'}
                     >
-                      <Package size={16} />
+                      {isTogglingActive === product.id ? (
+                        <Loader size={16} className="animate-spin" />
+                      ) : (
+                        <Package size={16} />
+                      )}
                     </button>
                   </div>
                 </td>
@@ -309,13 +349,20 @@ export function ProductsPage() {
             </div>
 
             <div className="space-y-4">
+              {operationError && (
+                <div className="flex items-center gap-2 p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-300">
+                  <AlertCircle size={20} />
+                  <span>{operationError}</span>
+                </div>
+              )}
               <div>
                 <label className="text-sm text-slate-400 block mb-2">Name *</label>
                 <input
                   type="text"
                   value={newProduct.name}
                   onChange={(e) => setNewProduct({ ...newProduct, name: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  disabled={isAddingProduct}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
               <div>
@@ -324,7 +371,8 @@ export function ProductsPage() {
                   type="text"
                   value={newProduct.sku}
                   onChange={(e) => setNewProduct({ ...newProduct, sku: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  disabled={isAddingProduct}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
@@ -334,7 +382,8 @@ export function ProductsPage() {
                     type="number"
                     value={newProduct.price}
                     onChange={(e) => setNewProduct({ ...newProduct, price: e.target.value })}
-                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                    disabled={isAddingProduct}
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -343,7 +392,8 @@ export function ProductsPage() {
                     type="number"
                     value={newProduct.cost}
                     onChange={(e) => setNewProduct({ ...newProduct, cost: e.target.value })}
-                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                    disabled={isAddingProduct}
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -354,7 +404,8 @@ export function ProductsPage() {
                     type="number"
                     value={newProduct.stock}
                     onChange={(e) => setNewProduct({ ...newProduct, stock: e.target.value })}
-                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                    disabled={isAddingProduct}
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                   />
                 </div>
                 <div>
@@ -363,18 +414,22 @@ export function ProductsPage() {
                     type="text"
                     value={newProduct.category}
                     onChange={(e) => setNewProduct({ ...newProduct, category: e.target.value })}
-                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                    disabled={isAddingProduct}
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
 
-              <button
+              <ActionButton
                 onClick={handleAddProduct}
+                loading={isAddingProduct}
+                loadingText="Adding..."
                 disabled={!newProduct.name || !newProduct.price}
-                className="w-full py-3 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition disabled:opacity-50"
+                variant="primary"
+                fullWidth
               >
                 Add Product
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>
@@ -451,13 +506,16 @@ export function ProductsPage() {
                 </div>
               </div>
 
-              <button
+              <ActionButton
                 onClick={handleUpdateProduct}
+                loading={isUpdatingProduct}
+                loadingText="Updating..."
                 disabled={!editingProduct.name}
-                className="w-full py-3 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition disabled:opacity-50"
+                variant="primary"
+                fullWidth
               >
                 Update Product
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>

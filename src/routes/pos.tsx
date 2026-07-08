@@ -1,9 +1,10 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Plus, Minus, Trash2, Search, User, ShoppingCart, Banknote, CreditCard, Smartphone, X, Package, Archive, ArchiveRestore, Printer, CheckCircle } from 'lucide-react';
+import { Plus, Minus, Trash2, Search, User, ShoppingCart, Banknote, CreditCard, Smartphone, X, Package, Archive, ArchiveRestore, Printer, CheckCircle, AlertCircle } from 'lucide-react';
 import { generateId, saveProduct, getAllProducts, getAllCustomers, saveCustomer, saveTransaction, saveLoyaltyTransaction } from '../lib/db';
 import { syncInsertTransaction, syncInsertCustomer, syncUpdateCustomer, syncInsertLoyaltyTransaction, syncInsertProduct } from '../lib/sync';
 import { printReceipt, type ReceiptData } from '../lib/receipt';
 import { useAuth } from '../context/AuthContext';
+import { ActionButton } from '../components/ActionButton';
 import type { Product, Customer, CartItem } from '../lib/types';
 
 const LOYALTY_POINTS_PER_SHILLING = 100;
@@ -28,6 +29,10 @@ export function POSTerminal() {
   const [parkedSales, setParkedSales] = useState<Array<{id: string; cart: CartItem[]; customer: Customer | null; timestamp: string}>>([]);
   const [showParkedSales, setShowParkedSales] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<ReceiptData | null>(null);
+  const [isCheckoutProcessing, setIsCheckoutProcessing] = useState(false);
+  const [isAddingProduct, setIsAddingProduct] = useState(false);
+  const [isCreatingCustomer, setIsCreatingCustomer] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
 
   useEffect(() => {
     loadData();
@@ -151,147 +156,172 @@ export function POSTerminal() {
   const handleAddProduct = async () => {
     if (!newProduct.name || !newProduct.price) return;
 
-    const product: Product = {
-      id: generateId(),
-      name: newProduct.name,
-      price: parseFloat(newProduct.price),
-      cost: 0,
-      stock: parseInt(newProduct.stock) || 0,
-      category: newProduct.category,
-      is_active: true,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      sync_status: 'pending',
-    };
+    setIsAddingProduct(true);
+    try {
+      const product: Product = {
+        id: generateId(),
+        name: newProduct.name,
+        price: parseFloat(newProduct.price),
+        cost: 0,
+        stock: parseInt(newProduct.stock) || 0,
+        category: newProduct.category,
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        sync_status: 'pending',
+      };
 
-    await saveProduct(product);
-    syncInsertProduct(product);
-    setProducts(prev => [...prev, product]);
-    setNewProduct({ name: '', price: '', stock: '', category: '' });
-    setShowAddProduct(false);
+      await saveProduct(product);
+      syncInsertProduct(product);
+      setProducts(prev => [...prev, product]);
+      setNewProduct({ name: '', price: '', stock: '', category: '' });
+      setShowAddProduct(false);
+    } catch (error) {
+      console.error('[v0] Add product error:', error);
+    } finally {
+      setIsAddingProduct(false);
+    }
   };
 
   const handleCreateCustomer = async () => {
     if (!newCustomer.name) return;
 
-    const customer: Customer = {
-      id: generateId(),
-      name: newCustomer.name,
-      phone: newCustomer.phone,
-      email: newCustomer.email,
-      loyalty_points: 0,
-      total_spent: 0,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      sync_status: 'pending',
-    };
+    setIsCreatingCustomer(true);
+    try {
+      const customer: Customer = {
+        id: generateId(),
+        name: newCustomer.name,
+        phone: newCustomer.phone,
+        email: newCustomer.email,
+        loyalty_points: 0,
+        total_spent: 0,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        sync_status: 'pending',
+      };
 
-    await saveCustomer(customer);
-    syncInsertCustomer(customer);
-    setCustomers(prev => [...prev, customer]);
-    setSelectedCustomer(customer);
-    setNewCustomer({ name: '', phone: '', email: '' });
-    setShowNewCustomer(false);
+      await saveCustomer(customer);
+      syncInsertCustomer(customer);
+      setCustomers(prev => [...prev, customer]);
+      setSelectedCustomer(customer);
+      setNewCustomer({ name: '', phone: '', email: '' });
+      setShowNewCustomer(false);
+    } catch (error) {
+      console.error('[v0] Create customer error:', error);
+    } finally {
+      setIsCreatingCustomer(false);
+    }
   };
 
   const handleCheckout = async () => {
     if (cart.length === 0) return;
 
-    const paid = parseFloat(amountPaid) || cartTotal;
-    const now = new Date().toISOString();
-    const receiptNumber = generateReceiptNumber();
+    setIsCheckoutProcessing(true);
+    setCheckoutError('');
 
-    const transactionItems = cart.map(item => ({
-      id: generateId(),
-      product_id: item.product_id,
-      product_name: item.product_name,
-      quantity: item.quantity,
-      unit_price: item.unit_price,
-      subtotal: item.subtotal,
-    }));
+    try {
+      const paid = parseFloat(amountPaid) || cartTotal;
+      const now = new Date().toISOString();
+      const receiptNumber = generateReceiptNumber();
 
-    const transaction = {
-      id: generateId(),
-      receipt_number: receiptNumber,
-      customer_id: selectedCustomer?.id,
-      total_amount: cartTotal,
-      amount_paid: paid,
-      change_amount: change,
-      payment_method: paymentMethod,
-      status: 'completed',
-      created_at: now,
-      sync_status: 'pending' as const,
-      items: transactionItems,
-    };
-
-    // Build the receipt for this sale before the cart is cleared.
-    const receipt: ReceiptData = {
-      receiptNumber,
-      createdAt: now,
-      cashierName: user?.full_name || user?.username,
-      customerName: selectedCustomer?.name,
-      saleType,
-      items: transactionItems.map(item => ({
+      const transactionItems = cart.map(item => ({
+        id: generateId(),
+        product_id: item.product_id,
         product_name: item.product_name,
         quantity: item.quantity,
         unit_price: item.unit_price,
         subtotal: item.subtotal,
-      })),
-      totalAmount: cartTotal,
-      amountPaid: paid,
-      changeAmount: change,
-      paymentMethod,
-      loyaltyPointsEarned: selectedCustomer ? loyaltyPointsToEarn : 0,
-    };
+      }));
 
-    await saveTransaction(transaction);
-    syncInsertTransaction(transaction, transaction.items);
-
-    // Update customer loyalty
-    if (selectedCustomer && loyaltyPointsToEarn > 0) {
-      const updatedCustomer = {
-        ...selectedCustomer,
-        loyalty_points: selectedCustomer.loyalty_points + loyaltyPointsToEarn,
-        total_spent: selectedCustomer.total_spent + cartTotal,
-        updated_at: now,
-        sync_status: 'pending' as const,
-      };
-
-      await saveCustomer(updatedCustomer);
-      syncUpdateCustomer(updatedCustomer);
-
-      const loyaltyTx = {
+      const transaction = {
         id: generateId(),
-        customer_id: selectedCustomer.id,
-        points: loyaltyPointsToEarn,
-        transaction_type: 'earned' as const,
-        source: 'purchase',
-        reference_id: transaction.id,
+        receipt_number: receiptNumber,
+        customer_id: selectedCustomer?.id,
+        total_amount: cartTotal,
+        amount_paid: paid,
+        change_amount: change,
+        payment_method: paymentMethod,
+        status: 'completed',
         created_at: now,
         sync_status: 'pending' as const,
+        items: transactionItems,
       };
 
-      await saveLoyaltyTransaction(loyaltyTx);
-      syncInsertLoyaltyTransaction(loyaltyTx);
-    }
+      // Build the receipt for this sale before the cart is cleared.
+      const receipt: ReceiptData = {
+        receiptNumber,
+        createdAt: now,
+        cashierName: user?.full_name || user?.username,
+        customerName: selectedCustomer?.name,
+        saleType,
+        items: transactionItems.map(item => ({
+          product_name: item.product_name,
+          quantity: item.quantity,
+          unit_price: item.unit_price,
+          subtotal: item.subtotal,
+        })),
+        totalAmount: cartTotal,
+        amountPaid: paid,
+        changeAmount: change,
+        paymentMethod,
+        loyaltyPointsEarned: selectedCustomer ? loyaltyPointsToEarn : 0,
+      };
 
-    // Update product stock
-    for (const item of cart) {
-      const product = products.find(p => p.id === item.product_id);
-      if (product) {
-        const updated = {
-          ...product,
-          stock: Math.max(0, product.stock - item.quantity),
+      await saveTransaction(transaction);
+      syncInsertTransaction(transaction, transaction.items);
+
+      // Update customer loyalty
+      if (selectedCustomer && loyaltyPointsToEarn > 0) {
+        const updatedCustomer = {
+          ...selectedCustomer,
+          loyalty_points: selectedCustomer.loyalty_points + loyaltyPointsToEarn,
+          total_spent: selectedCustomer.total_spent + cartTotal,
           updated_at: now,
           sync_status: 'pending' as const,
         };
-        await saveProduct(updated);
-      }
-    }
 
-    clearCart();
-    loadData();
-    setLastReceipt(receipt);
+        await saveCustomer(updatedCustomer);
+        syncUpdateCustomer(updatedCustomer);
+
+        const loyaltyTx = {
+          id: generateId(),
+          customer_id: selectedCustomer.id,
+          points: loyaltyPointsToEarn,
+          transaction_type: 'earned' as const,
+          source: 'purchase',
+          reference_id: transaction.id,
+          created_at: now,
+          sync_status: 'pending' as const,
+        };
+
+        await saveLoyaltyTransaction(loyaltyTx);
+        syncInsertLoyaltyTransaction(loyaltyTx);
+      }
+
+      // Update product stock
+      for (const item of cart) {
+        const product = products.find(p => p.id === item.product_id);
+        if (product) {
+          const updated = {
+            ...product,
+            stock: Math.max(0, product.stock - item.quantity),
+            updated_at: now,
+            sync_status: 'pending' as const,
+          };
+          await saveProduct(updated);
+        }
+      }
+
+      clearCart();
+      loadData();
+      setLastReceipt(receipt);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Checkout failed. Please try again.';
+      setCheckoutError(errorMessage);
+      console.error('[v0] Checkout error:', error);
+    } finally {
+      setIsCheckoutProcessing(false);
+    }
   };
 
   const generateReceiptNumber = () => {
@@ -564,6 +594,13 @@ export function POSTerminal() {
             </div>
 
             <div className="space-y-4">
+              {checkoutError && (
+                <div className="flex items-center gap-2 p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-300">
+                  <AlertCircle size={20} />
+                  <span>{checkoutError}</span>
+                </div>
+              )}
+
               {/* Payment Method */}
               <div>
                 <label className="text-sm text-slate-400 block mb-2">Payment Method</label>
@@ -576,11 +613,12 @@ export function POSTerminal() {
                     <button
                       key={id}
                       onClick={() => setPaymentMethod(id as 'cash' | 'card' | 'mobile')}
+                      disabled={isCheckoutProcessing}
                       className={`p-3 rounded-lg border-2 flex flex-col items-center gap-1 transition ${
                         paymentMethod === id
                           ? 'border-emerald-500 bg-emerald-600/20'
                           : 'border-slate-600 hover:border-slate-500'
-                      }`}
+                      } disabled:opacity-50 disabled:cursor-not-allowed`}
                     >
                       <Icon size={24} className={paymentMethod === id ? 'text-emerald-400' : 'text-slate-400'} />
                       <span className={`text-sm ${paymentMethod === id ? 'text-white' : 'text-slate-400'}`}>
@@ -599,7 +637,8 @@ export function POSTerminal() {
                   value={amountPaid}
                   onChange={(e) => setAmountPaid(e.target.value)}
                   placeholder={cartTotal.toString()}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none text-lg"
+                  disabled={isCheckoutProcessing}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none text-lg disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -620,12 +659,16 @@ export function POSTerminal() {
               </div>
 
               {/* Complete Button */}
-              <button
+              <ActionButton
                 onClick={handleCheckout}
-                className="w-full py-4 bg-emerald-600 text-white rounded-lg font-bold hover:bg-emerald-700 transition"
+                loading={isCheckoutProcessing}
+                loadingText="Processing..."
+                variant="primary"
+                size="lg"
+                fullWidth
               >
                 Complete Sale
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>
@@ -728,13 +771,16 @@ export function POSTerminal() {
                 />
               </div>
 
-              <button
+              <ActionButton
                 onClick={handleCreateCustomer}
+                loading={isCreatingCustomer}
+                loadingText="Creating..."
                 disabled={!newCustomer.name}
-                className="w-full py-3 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition disabled:opacity-50"
+                variant="primary"
+                fullWidth
               >
                 Create Customer
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>
@@ -791,13 +837,16 @@ export function POSTerminal() {
                 </div>
               </div>
 
-              <button
+              <ActionButton
                 onClick={handleAddProduct}
+                loading={isAddingProduct}
+                loadingText="Adding..."
                 disabled={!newProduct.name || !newProduct.price}
-                className="w-full py-3 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition disabled:opacity-50"
+                variant="primary"
+                fullWidth
               >
                 Add Product
-              </button>
+              </ActionButton>
             </div>
           </div>
         </div>
