@@ -20,7 +20,6 @@ export function SalesCart({
   totalAmount,
   onUpdateQuantity,
   onRemoveItem,
-  saleType,
   showTax,
 }: SalesCartProps) {
   const subtotal = items.reduce((sum, item) => sum + item.subtotal, 0);

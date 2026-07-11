@@ -18,12 +18,10 @@ import {
   Zap,
   Cloud,
   Lock,
-  BookOpen,
   Store,
   Briefcase,
   Clock,
   TrendingUp,
-  BarChart2,
   Users2,
 } from 'lucide-react';
 import type { UserRole } from '../types/menu';
@@ -35,6 +33,7 @@ interface SidebarItem {
   category: string;
   roles: UserRole[];
   isIntegration?: boolean;
+  description?: string;
 }
 
 interface CollapsibleSidebarProps {

@@ -1,13 +1,12 @@
 // M-Pesa STK PUSH Payment Form
 // Handles phone input, STK status tracking, and completion modes
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { AlertCircle, Check, Phone, Loader, X } from 'lucide-react';
 import { ActionButton } from './ActionButton';
 import { getMpesaClient, type STKPushResponse } from '../lib/mpesa';
-import { startPolling, stopPolling, getPollingState } from '../lib/mpesa-webhook';
-import { completePayment, confirmPaymentManually, rejectPaymentManually, getPendingPaymentConfirmation, type PaymentConfirmationState } from '../lib/mpesa-payment-completion';
-import type { MpesaSettings } from '../lib/settings-types';
+import { startPolling, stopPolling } from '../lib/mpesa-webhook';
+import { completePayment, rejectPaymentManually } from '../lib/mpesa-payment-completion';
 
 interface MpesaPaymentFormProps {
   totalAmount: number;
@@ -40,7 +39,6 @@ export function MpesaPaymentForm({
 
   // Manual confirmation states
   const [showConfirmation, setShowConfirmation] = useState(false);
-  const [pendingConfirmation, setPendingConfirmation] = useState<any>(null);
 
   // Phone number validation
   const validatePhoneNumber = (phone: string): { valid: boolean; error?: string } => {
@@ -59,7 +57,7 @@ export function MpesaPaymentForm({
     // Validate phone number
     const phoneValidation = validatePhoneNumber(phoneNumber);
     if (!phoneValidation.valid) {
-      setError(phoneValidation.error);
+      setError(phoneValidation.error || 'Invalid phone number');
       return;
     }
 
@@ -152,14 +150,14 @@ export function MpesaPaymentForm({
 
   // Handle manual confirmation
   const handleConfirmPayment = async () => {
-    if (!stkResponse?.checkout_request_id) return;
+    if (!stkResponse?.checkoutRequestId) return;
 
     try {
-      stopPolling(stkResponse.checkout_request_id);
+      stopPolling(stkResponse.checkoutRequestId);
 
-      const result = await completePayment({
+      await completePayment({
         transaction_id: transactionId,
-        checkout_request_id: stkResponse.checkout_request_id,
+        checkout_request_id: stkResponse.checkoutRequestId,
         amount: totalAmount,
         phone_number: phoneNumber,
         completion_mode: 'manual',
@@ -179,10 +177,10 @@ export function MpesaPaymentForm({
 
   // Handle payment rejection
   const handleRejectPayment = async () => {
-    if (!stkResponse?.checkout_request_id) return;
+    if (!stkResponse?.checkoutRequestId) return;
 
     try {
-      stopPolling(stkResponse.checkout_request_id);
+      stopPolling(stkResponse.checkoutRequestId);
 
       await rejectPaymentManually(transactionId, 'Cashier rejected payment');
 
@@ -196,8 +194,8 @@ export function MpesaPaymentForm({
 
   // Handle modal close
   const handleCloseModal = () => {
-    if (stkResponse?.checkout_request_id) {
-      stopPolling(stkResponse.checkout_request_id);
+    if (stkResponse?.checkoutRequestId) {
+      stopPolling(stkResponse.checkoutRequestId);
     }
     setShowStatusModal(false);
     setShowConfirmation(false);

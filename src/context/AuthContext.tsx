@@ -101,7 +101,7 @@ export function PermissionGuard({ permission, requireAll = false, children, fall
         return;
       }
 
-      const { hasPermission: checkSingle, hasAnyPermission, hasAllPermissions } = await import('../lib/permissions');
+      const { hasAnyPermission, hasAllPermissions } = await import('../lib/permissions');
 
       const permissions = Array.isArray(permission) ? permission : [permission];
 

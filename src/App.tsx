@@ -14,7 +14,7 @@ import { LedgerPage } from './routes/ledger';
 import { BackupPage } from './routes/backup';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './components/Toast';
-import { initNetworkListeners, syncNow } from './lib/sync';
+import { initNetworkListeners } from './lib/sync';
 
 function AppContent() {
   const [currentPage, setCurrentPage] = useState('pos');

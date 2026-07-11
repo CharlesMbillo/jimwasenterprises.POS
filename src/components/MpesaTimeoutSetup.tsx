@@ -5,11 +5,9 @@ import {
   CheckCircle,
   AlertCircle,
   HelpCircle,
-  ExternalLink,
   Zap,
 } from 'lucide-react';
 import {
-  generateTimeoutURL,
   validateTimeoutURL,
   testTimeoutURL,
   getDeploymentGuide,

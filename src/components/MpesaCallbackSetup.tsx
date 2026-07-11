@@ -7,10 +7,9 @@ import {
   Copy,
   CheckCircle,
   AlertCircle,
-  Settings,
-  ExternalLink,
   RefreshCw,
   HelpCircle,
+  ExternalLink,
 } from 'lucide-react';
 import {
   generateCallbackURL,
@@ -34,9 +33,7 @@ export function MpesaCallbackSetup({
 }: MpesaCallbackSetupProps) {
   const [step, setStep] = useState<'select' | 'configure' | 'test'>('select');
   const [selectedDeployment, setSelectedDeployment] = useState<string>('');
-  const [baseUrl, setBaseUrl] = useState<string>('');
   const [customCallbackUrl, setCustomCallbackUrl] = useState<string>(currentCallbackUrl);
-  const [callbackConfig, setCallbackConfig] = useState<CallbackURLConfig | null>(null);
   const [isValidating, setIsValidating] = useState(false);
   const [validationResult, setValidationResult] = useState<any>(null);
   const [isTesting, setIsTesting] = useState(false);
@@ -53,21 +50,7 @@ export function MpesaCallbackSetup({
 
   const commonUrls = getCommonCallbackURLs();
 
-  const handleGenerateUrl = () => {
-    if (!baseUrl) {
-      alert('Please enter your base URL');
-      return;
-    }
 
-    try {
-      const config = generateCallbackURL(baseUrl);
-      setCallbackConfig(config);
-      setCustomCallbackUrl(config.full_url);
-      onCallbackUrlChange?.(config.full_url);
-    } catch (error) {
-      alert(`Error: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    }
-  };
 
   const handleValidateUrl = async () => {
     if (!customCallbackUrl) {
@@ -257,7 +240,7 @@ export function MpesaCallbackSetup({
                 <p>✓ Callback URL format is valid</p>
               ) : (
                 <div className="space-y-1">
-                  {validationResult.errors.map((error, idx) => (
+                  {validationResult.errors.map((error: string, idx: number) => (
                     <p key={idx}>• {error}</p>
                   ))}
                 </div>
@@ -315,7 +298,7 @@ export function MpesaCallbackSetup({
               {testResult.responseTime && <p>Response Time: {testResult.responseTime}ms</p>}
               {testResult.errors?.length > 0 && (
                 <div className="space-y-1">
-                  {testResult.errors.map((error, idx) => (
+                  {testResult.errors.map((error: string, idx: number) => (
                     <p key={idx}>• {error}</p>
                   ))}
                 </div>
