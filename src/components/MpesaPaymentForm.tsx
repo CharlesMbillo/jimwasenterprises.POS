@@ -81,18 +81,18 @@ export function MpesaPaymentForm({
 
       setStkResponse(response);
 
-      if (response.success && response.checkout_request_id) {
+      if (response.success && response.checkoutRequestId) {
         // Show status modal
         setShowStatusModal(true);
         setPaymentStatus('pending');
 
         // Start polling for status updates
-        startPolling(response.checkout_request_id, (status) => {
+        startPolling(response.checkoutRequestId, (status) => {
           console.log('[v0] Polling status update:', status);
 
-          if (status.status === 'Completed') {
+          if (status.status === 'Completed' || status.status === 'success') {
             setPaymentStatus('completed');
-            setMpesaReceiptNumber(status.mpesa_receipt_number);
+            setMpesaReceiptNumber(status.mpesaReceiptNumber);
 
             // Auto-complete if in auto mode
             if (completionMode === 'auto') {
