@@ -251,25 +251,55 @@ export async function importBackup(
     // Clear sync queue before restore
     await clearSyncQueue();
 
-    // Import customers
+    // Import customers with deduplication
     if (backup.data.customers && Array.isArray(backup.data.customers)) {
+      const seenCustomerIds = new Set<string>();
       for (const customer of backup.data.customers) {
         try {
+          const customerId = (customer as any)?.id;
+          if (customerId && seenCustomerIds.has(customerId)) {
+            console.log(`[v0] Skipping duplicate customer: ${customerId}`);
+            continue;
+          }
+          if (customerId) {
+            seenCustomerIds.add(customerId);
+          }
+          
           await saveCustomer({ ...customer, sync_status: 'pending' } as any);
           result.imported.customers++;
         } catch (e) {
+          const errorMessage = String(e);
+          if (errorMessage.includes('constraint') || errorMessage.includes('unique')) {
+            console.log(`[v0] Skipping customer due to constraint: ${e}`);
+            continue;
+          }
           result.errors.push(`Customer: ${e}`);
         }
       }
     }
 
-    // Import products
+    // Import products with deduplication
     if (backup.data.products && Array.isArray(backup.data.products)) {
+      const seenProductIds = new Set<string>();
       for (const product of backup.data.products) {
         try {
+          const productId = (product as any)?.id;
+          if (productId && seenProductIds.has(productId)) {
+            console.log(`[v0] Skipping duplicate product: ${productId}`);
+            continue;
+          }
+          if (productId) {
+            seenProductIds.add(productId);
+          }
+          
           await saveProduct({ ...product, sync_status: 'pending' } as any);
           result.imported.products++;
         } catch (e) {
+          const errorMessage = String(e);
+          if (errorMessage.includes('constraint') || errorMessage.includes('unique')) {
+            console.log(`[v0] Skipping product due to constraint: ${e}`);
+            continue;
+          }
           result.errors.push(`Product: ${e}`);
         }
       }
@@ -371,25 +401,59 @@ export async function importBackup(
       }
     }
 
-    // Import users (if option enabled)
+    // Import users with deduplication (if option enabled)
     if (options.includeUsers && backup.data.users && Array.isArray(backup.data.users)) {
+      const seenUsernames = new Set<string>();
       for (const user of backup.data.users) {
         try {
+          // Skip if we've already seen this username to avoid uniqueness constraint errors
+          const username = (user as any)?.username;
+          if (username && seenUsernames.has(username)) {
+            console.log(`[v0] Skipping duplicate user: ${username}`);
+            continue;
+          }
+          if (username) {
+            seenUsernames.add(username);
+          }
+          
           await saveUser({ ...user, sync_status: 'pending' } as any);
           result.imported.users++;
         } catch (e) {
+          // Skip constraint errors for duplicate users
+          const errorMessage = String(e);
+          if (errorMessage.includes('constraint') || errorMessage.includes('unique')) {
+            console.log(`[v0] Skipping user due to constraint: ${e}`);
+            continue;
+          }
           result.errors.push(`User: ${e}`);
         }
       }
     }
 
-    // Import roles
+    // Import roles with deduplication
     if (backup.data.roles && Array.isArray(backup.data.roles)) {
+      const seenCodes = new Set<string>();
       for (const role of backup.data.roles) {
         try {
+          // Skip if we've already seen this role code to avoid uniqueness constraint errors
+          const roleCode = (role as any)?.code;
+          if (roleCode && seenCodes.has(roleCode)) {
+            console.log(`[v0] Skipping duplicate role code: ${roleCode}`);
+            continue;
+          }
+          if (roleCode) {
+            seenCodes.add(roleCode);
+          }
+          
           await saveRole({ ...role, sync_status: 'pending' } as any);
           result.imported.roles++;
         } catch (e) {
+          // Skip constraint errors for duplicate roles
+          const errorMessage = String(e);
+          if (errorMessage.includes('by-code') || errorMessage.includes('constraint')) {
+            console.log(`[v0] Skipping role due to constraint: ${e}`);
+            continue;
+          }
           result.errors.push(`Role: ${e}`);
         }
       }
