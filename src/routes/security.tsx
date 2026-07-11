@@ -1,17 +1,14 @@
-// Security Dashboard Page - Overview of security metrics and alerts
-
 import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { RoleGuard } from '../context/AuthContext';
 import {
   Shield, AlertTriangle, Users, Activity, Clock, CheckCircle, XCircle,
-  ArrowRight, FileWarning, DollarSign, Package, TrendingUp, Lock, Unlock, LogOut
+  ArrowRight, FileWarning, DollarSign, Package, TrendingUp, Lock
 } from 'lucide-react';
 import { getSecurityDashboardSummary, resolveSecurityEvent } from '../lib/security-monitor';
 import { getAuditSummary } from '../lib/audit';
 import { getPendingApprovalsForUser } from '../lib/approvals';
-import { getActiveSessionsForUser, terminateSession, formatDeviceInfo, getLastActivityDuration } from '../lib/session-management';
-import type { SecurityEvent } from '../lib/security-types';
+import type { SecurityEvent, AuditLog, ApprovalRequest } from '../lib/security-types';
 
 interface SecuritySummary {
   unresolvedEvents: number;
@@ -25,12 +22,18 @@ interface SecuritySummary {
   recentAlerts: SecurityEvent[];
 }
 
-export function SecurityDashboardPage() {
+interface AuditSummaryData {
+  todayEvents: number;
+  voidCount: number;
+  refundCount: number;
+  stockAdjustmentCount: number;
+}
+
+export function SecurityDashboardPage({ onNavigate }: { onNavigate?: (page: string) => void }) {
   const { user } = useAuth();
   const [securitySummary, setSecuritySummary] = useState<SecuritySummary | null>(null);
-  const [auditSummary, setAuditSummary] = useState<any>(null);
-  const [pendingApprovals, setPendingApprovals] = useState<any[]>([]);
-  const [activeSessions, setActiveSessions] = useState<any[]>([]);
+  const [auditSummary, setAuditSummary] = useState<AuditSummaryData | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -51,10 +54,6 @@ export function SecurityDashboardPage() {
       setSecuritySummary(security);
       setAuditSummary(audit);
       setPendingApprovals(approvals);
-      
-      // Load active sessions for current user
-      const sessions = getActiveSessionsForUser(user.id);
-      setActiveSessions(sessions);
     } catch (error) {
       console.error('Failed to load security data:', error);
     } finally {
@@ -69,11 +68,6 @@ export function SecurityDashboardPage() {
     if (result.success) {
       loadData();
     }
-  };
-
-  const handleTerminateSession = (sessionId: string) => {
-    terminateSession(sessionId);
-    setActiveSessions(activeSessions.filter(s => s.id !== sessionId));
   };
 
   const getSeverityColor = (severity: string) => {
@@ -271,6 +265,7 @@ export function SecurityDashboardPage() {
                     </div>
                   </div>
                   <button
+                    onClick={() => onNavigate?.('audit')}
                     className="px-3 py-1 bg-emerald-600 text-white text-xs rounded hover:bg-emerald-700 transition flex items-center gap-1"
                   >
                     Review <ArrowRight size={14} />
@@ -288,50 +283,15 @@ export function SecurityDashboardPage() {
         </div>
       </div>
 
-      {/* Active Sessions */}
-      <div className="bg-slate-800 rounded-xl border border-slate-700 p-6">
-        <h2 className="text-lg font-semibold text-white mb-4 flex items-center gap-2">
-          <Activity size={20} />
-          Active Sessions
-        </h2>
-        <div className="space-y-3">
-          {activeSessions.length === 0 ? (
-            <div className="p-4 text-center text-slate-400">
-              <CheckCircle size={24} className="mx-auto mb-2 opacity-50" />
-              <p>No active sessions</p>
-            </div>
-          ) : (
-            activeSessions.map(session => {
-              const { browser, os } = formatDeviceInfo(session.device_info);
-              return (
-                <div key={session.id} className="flex items-center justify-between p-4 bg-slate-700/50 rounded-lg border border-slate-600">
-                  <div>
-                    <p className="text-white font-medium">{browser} on {os}</p>
-                    <div className="flex gap-4 mt-1 text-xs text-slate-400">
-                      <span>Signed in: {new Date(session.created_at).toLocaleString()}</span>
-                      <span>Last active: {getLastActivityDuration(session)}</span>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => handleTerminateSession(session.id)}
-                    className="px-3 py-1 text-sm text-red-400 hover:text-red-300 transition flex items-center gap-1"
-                  >
-                    <LogOut size={16} />
-                    Terminate
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-
       {/* Quick Actions */}
       <div className="bg-slate-800 rounded-xl border border-slate-700 p-6">
         <h2 className="text-lg font-semibold text-white mb-4">Quick Actions</h2>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <RoleGuard allowedRoles={['admin', 'manager']}>
-            <button className="p-4 bg-slate-700 rounded-lg text-left hover:bg-slate-600 transition">
+            <button
+              onClick={() => onNavigate?.('settings')}
+              className="p-4 bg-slate-700 rounded-lg text-left hover:bg-slate-600 transition"
+            >
               <Users size={24} className="text-emerald-400 mb-2" />
               <p className="text-white font-medium">Manage Users</p>
               <p className="text-xs text-slate-400">Add, edit, deactivate users</p>
@@ -339,7 +299,10 @@ export function SecurityDashboardPage() {
           </RoleGuard>
 
           <RoleGuard allowedRoles={['admin', 'manager']}>
-            <button className="p-4 bg-slate-700 rounded-lg text-left hover:bg-slate-600 transition">
+            <button
+              onClick={() => onNavigate?.('audit')}
+              className="p-4 bg-slate-700 rounded-lg text-left hover:bg-slate-600 transition"
+            >
               <Shield size={24} className="text-blue-400 mb-2" />
               <p className="text-white font-medium">Audit Logs</p>
               <p className="text-xs text-slate-400">View all activity logs</p>
@@ -347,7 +310,10 @@ export function SecurityDashboardPage() {
           </RoleGuard>
 
           <RoleGuard allowedRoles={['admin']}>
-            <button className="p-4 bg-slate-700 rounded-lg text-left hover:bg-slate-600 transition">
+            <button
+              onClick={() => onNavigate?.('settings')}
+              className="p-4 bg-slate-700 rounded-lg text-left hover:bg-slate-600 transition"
+            >
               <Lock size={24} className="text-amber-400 mb-2" />
               <p className="text-white font-medium">Roles & Permissions</p>
               <p className="text-xs text-slate-400">Configure access control</p>
@@ -355,10 +321,13 @@ export function SecurityDashboardPage() {
           </RoleGuard>
 
           <RoleGuard allowedRoles={['admin', 'manager']}>
-            <button className="p-4 bg-slate-700 rounded-lg text-left hover:bg-slate-600 transition">
+            <button
+              onClick={() => onNavigate?.('ledger')}
+              className="p-4 bg-slate-700 rounded-lg text-left hover:bg-slate-600 transition"
+            >
               <TrendingUp size={24} className="text-purple-400 mb-2" />
               <p className="text-white font-medium">Reports</p>
-              <p className="text-xs text-slate-400">Export security reports</p>
+              <p className="text-xs text-slate-400">Export financial reports</p>
             </button>
           </RoleGuard>
         </div>

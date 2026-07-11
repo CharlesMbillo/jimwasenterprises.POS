@@ -19,14 +19,6 @@ import type {
   LoyaltySettings,
   ReceiptSettings,
 } from './settings-types';
-import type {
-  Shift,
-  CashDrawer,
-  PaymentTransaction,
-  StockTake,
-  StockTakeItem,
-  InventoryAdjustment,
-} from './types';
 
 interface POSDatabase extends DBSchema {
   customers: {
@@ -302,36 +294,40 @@ interface POSDatabase extends DBSchema {
     key: string;
     value: ReceiptSettings;
   };
-  // V2 Domain Model stores
-  shifts: {
+  ledger_entries: {
     key: string;
-    value: Shift;
-    indexes: { 'by-cashier': string; 'by-status': string; 'by-opened-at': string };
+    value: {
+      id: string;
+      date: string;
+      entry_type: 'sale' | 'refund' | 'void' | 'installment_payment' | 'loyalty_redemption' | 'income' | 'expense' | 'adjustment' | 'cash_draw' | 'transfer';
+      category?: string;
+      description: string;
+      amount: number;
+      payment_method: string;
+      reference_id?: string;
+      reference_type?: string;
+      customer_id?: string;
+      cashier_id?: string;
+      cashier_name?: string;
+      branch_id?: string;
+      notes?: string;
+      is_manual: boolean;
+      created_at: string;
+      created_by?: string;
+      sync_status: 'pending' | 'synced';
+      local_id?: string;
+    };
+    indexes: { 'by-date': string; 'by-type': string; 'by-category': string };
   };
-  cash_drawers: {
+  expense_categories: {
     key: string;
-    value: CashDrawer;
-    indexes: { 'by-shift': string; 'by-cashier': string; 'by-status': string };
-  };
-  payment_transactions: {
-    key: string;
-    value: PaymentTransaction;
-    indexes: { 'by-transaction': string; 'by-method': string; 'by-status': string };
-  };
-  stock_takes: {
-    key: string;
-    value: StockTake;
-    indexes: { 'by-status': string; 'by-counted-by': string; 'by-started-at': string };
-  };
-  stock_take_items: {
-    key: string;
-    value: StockTakeItem;
-    indexes: { 'by-stock-take': string; 'by-product': string };
-  };
-  inventory_adjustments: {
-    key: string;
-    value: InventoryAdjustment;
-    indexes: { 'by-product': string; 'by-reason': string; 'by-created-by': string };
+    value: {
+      id: string;
+      name: string;
+      description?: string;
+      is_active: boolean;
+      created_at: string;
+    };
   };
 }
 
@@ -348,14 +344,12 @@ export interface TransactionItem {
 const DB_NAME = 'pos-offline-db';
 const DB_VERSION = 5;
 
-let dbPromise: Promise<IDBPDatabase<POSDatabase>> | null = null;
+let dbInstance: IDBPDatabase<POSDatabase> | null = null;
 
 export async function getDB(): Promise<IDBPDatabase<POSDatabase>> {
-  // Cache the in-flight promise (not just the resolved instance) so concurrent
-  // callers share a single open request instead of racing multiple openDB calls.
-  if (dbPromise) return dbPromise;
+  if (dbInstance) return dbInstance;
 
-  dbPromise = openDB<POSDatabase>(DB_NAME, DB_VERSION, {
+  dbInstance = await openDB<POSDatabase>(DB_NAME, DB_VERSION, {
     upgrade(db) {
       // Customers store
       if (!db.objectStoreNames.contains('customers')) {
@@ -537,63 +531,31 @@ export async function getDB(): Promise<IDBPDatabase<POSDatabase>> {
         db.createObjectStore('receipt_settings', { keyPath: 'id' });
       }
 
-      // V2 Domain Model stores
-      if (!db.objectStoreNames.contains('shifts')) {
-        const shiftStore = db.createObjectStore('shifts', { keyPath: 'id' });
-        shiftStore.createIndex('by-cashier', 'cashier_id');
-        shiftStore.createIndex('by-status', 'status');
-        shiftStore.createIndex('by-opened-at', 'opened_at');
+      // Ledger entries store
+      if (!db.objectStoreNames.contains('ledger_entries')) {
+        const ledgerStore = db.createObjectStore('ledger_entries', { keyPath: 'id' });
+        ledgerStore.createIndex('by-date', 'date');
+        ledgerStore.createIndex('by-type', 'entry_type');
+        ledgerStore.createIndex('by-category', 'category');
       }
 
-      if (!db.objectStoreNames.contains('cash_drawers')) {
-        const drawerStore = db.createObjectStore('cash_drawers', { keyPath: 'id' });
-        drawerStore.createIndex('by-shift', 'shift_id');
-        drawerStore.createIndex('by-cashier', 'cashier_id');
-        drawerStore.createIndex('by-status', 'status');
-      }
-
-      if (!db.objectStoreNames.contains('payment_transactions')) {
-        const paymentStore = db.createObjectStore('payment_transactions', { keyPath: 'id' });
-        paymentStore.createIndex('by-transaction', 'transaction_id');
-        paymentStore.createIndex('by-method', 'payment_method');
-        paymentStore.createIndex('by-status', 'status');
-        // M-Pesa STK PUSH indexes
-        paymentStore.createIndex('by-checkout-request', 'checkout_request_id');
-        paymentStore.createIndex('by-confirmation-source', 'confirmation_source');
-        paymentStore.createIndex('by-stk-status', 'stk_status');
-      }
-
-      if (!db.objectStoreNames.contains('stock_takes')) {
-        const stockStore = db.createObjectStore('stock_takes', { keyPath: 'id' });
-        stockStore.createIndex('by-status', 'status');
-        stockStore.createIndex('by-counted-by', 'counted_by');
-        stockStore.createIndex('by-started-at', 'started_at');
-      }
-
-      if (!db.objectStoreNames.contains('stock_take_items')) {
-        const itemStore = db.createObjectStore('stock_take_items', { keyPath: 'id' });
-        itemStore.createIndex('by-stock-take', 'stock_take_id');
-        itemStore.createIndex('by-product', 'product_id');
-      }
-
-      if (!db.objectStoreNames.contains('inventory_adjustments')) {
-        const adjStore = db.createObjectStore('inventory_adjustments', { keyPath: 'id' });
-        adjStore.createIndex('by-product', 'product_id');
-        adjStore.createIndex('by-reason', 'reason');
-        adjStore.createIndex('by-created-by', 'created_by');
+      // Expense categories store
+      if (!db.objectStoreNames.contains('expense_categories')) {
+        db.createObjectStore('expense_categories', { keyPath: 'id' });
       }
     },
-  }).catch((error) => {
-    // Reset on failure so a later call can retry opening the database.
-    dbPromise = null;
-    throw error;
   });
 
-  return dbPromise;
+  return dbInstance;
 }
 
 export function generateId(): string {
-  return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+  // Generate a proper UUID v4 format for Supabase compatibility
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 }
 
 // Customer operations
@@ -636,6 +598,11 @@ export async function getProductBySku(sku: string) {
 export async function getAllProducts() {
   const db = await getDB();
   return db.getAll('products');
+}
+
+export async function deleteProduct(id: string) {
+  const db = await getDB();
+  await db.delete('products', id);
 }
 
 // Transaction operations
@@ -1075,9 +1042,33 @@ export async function getRefundRequestsByStatus(status: string): Promise<RefundR
 // ============ SETTINGS STORE OPERATIONS ============
 
 // Business settings operations
-export async function saveBusinessSettings(settings: BusinessSettings) {
+export async function saveBusinessSettings(settings: BusinessSettings): Promise<BusinessSettings> {
   const db = await getDB();
   await db.put('business_settings', settings);
+  const { getSupabase } = await import('./sync');
+  const supabase = getSupabase();
+  if (supabase) {
+    const { error } = await supabase.from('business_settings').upsert({
+      id: settings.id,
+      business_name: settings.business_name,
+      business_phone: settings.business_phone || null,
+      business_email: settings.business_email || null,
+      business_address: settings.business_address || null,
+      tax_id: settings.tax_id || null,
+      currency: settings.currency,
+      currency_symbol: settings.currency_symbol,
+      receipt_header: settings.receipt_header || null,
+      receipt_footer: settings.receipt_footer || null,
+      show_tax_on_receipt: settings.show_tax_on_receipt,
+      logo_url: settings.logo_url || null,
+      created_at: settings.created_at,
+      updated_at: settings.updated_at,
+    });
+    if (error) throw new Error(error.message);
+  }
+  const synced = { ...settings, sync_status: 'synced' as const };
+  await db.put('business_settings', synced);
+  return synced;
 }
 
 export async function getBusinessSettings(): Promise<BusinessSettings | undefined> {
@@ -1086,9 +1077,39 @@ export async function getBusinessSettings(): Promise<BusinessSettings | undefine
 }
 
 // Mpesa settings operations
-export async function saveMpesaSettings(settings: MpesaSettings) {
+export async function saveMpesaSettings(settings: MpesaSettings): Promise<MpesaSettings> {
   const db = await getDB();
+  // Write to IDB optimistically
   await db.put('mpesa_settings', settings);
+
+  // Direct upsert to Supabase — do not go through sync queue for settings
+  const { getSupabase } = await import('./sync');
+  const supabase = getSupabase();
+  if (supabase) {
+    const { error } = await supabase.from('mpesa_settings').upsert({
+      id: settings.id,
+      is_enabled: settings.is_enabled,
+      environment: settings.environment,
+      consumer_key: settings.consumer_key || null,
+      consumer_secret: settings.consumer_secret || null,
+      passkey: settings.passkey || null,
+      short_code: settings.short_code || null,
+      till_number: settings.till_number || null,
+      callback_url: settings.callback_url || null,
+      timeout_url: settings.timeout_url || null,
+      result_url: settings.result_url || null,
+      default_phone_country_code: settings.default_phone_country_code,
+      last_updated: settings.last_updated,
+      last_updated_by: settings.last_updated_by || null,
+      created_at: settings.created_at,
+      updated_at: settings.updated_at,
+    });
+    if (error) throw new Error(error.message);
+  }
+
+  const synced = { ...settings, sync_status: 'synced' as const };
+  await db.put('mpesa_settings', synced);
+  return synced;
 }
 
 export async function getMpesaSettings(): Promise<MpesaSettings | undefined> {
@@ -1100,6 +1121,21 @@ export async function getMpesaSettings(): Promise<MpesaSettings | undefined> {
 export async function savePaymentMethod(method: PaymentMethodConfig) {
   const db = await getDB();
   await db.put('payment_methods', method);
+  const { getSupabase } = await import('./sync');
+  const supabase = getSupabase();
+  if (supabase) {
+    const { error } = await supabase.from('payment_methods').upsert({
+      id: method.id,
+      method_name: method.method_name,
+      is_enabled: method.is_enabled,
+      display_name: method.display_name,
+      requires_reference: method.requires_reference,
+      display_order: method.display_order,
+      created_at: method.created_at,
+      updated_at: method.updated_at,
+    });
+    if (error) throw new Error(error.message);
+  }
 }
 
 export async function getPaymentMethod(id: string): Promise<PaymentMethodConfig | undefined> {
@@ -1113,9 +1149,27 @@ export async function getAllPaymentMethods(): Promise<PaymentMethodConfig[]> {
 }
 
 // Loyalty settings operations
-export async function saveLoyaltySettings(settings: LoyaltySettings) {
+export async function saveLoyaltySettings(settings: LoyaltySettings): Promise<LoyaltySettings> {
   const db = await getDB();
   await db.put('loyalty_settings', settings);
+  const { getSupabase } = await import('./sync');
+  const supabase = getSupabase();
+  if (supabase) {
+    const { error } = await supabase.from('loyalty_settings').upsert({
+      id: settings.id,
+      is_enabled: settings.is_enabled,
+      points_per_currency: settings.points_per_currency,
+      point_value: settings.point_value,
+      minimum_points_to_redeem: settings.minimum_points_to_redeem,
+      signup_bonus_points: settings.signup_bonus_points,
+      created_at: settings.created_at,
+      updated_at: settings.updated_at,
+    });
+    if (error) throw new Error(error.message);
+  }
+  const synced = { ...settings, sync_status: 'synced' as const };
+  await db.put('loyalty_settings', synced);
+  return synced;
 }
 
 export async function getLoyaltySettings(): Promise<LoyaltySettings | undefined> {
@@ -1124,12 +1178,114 @@ export async function getLoyaltySettings(): Promise<LoyaltySettings | undefined>
 }
 
 // Receipt settings operations
-export async function saveReceiptSettings(settings: ReceiptSettings) {
+export async function saveReceiptSettings(settings: ReceiptSettings): Promise<ReceiptSettings> {
   const db = await getDB();
   await db.put('receipt_settings', settings);
+  const { getSupabase } = await import('./sync');
+  const supabase = getSupabase();
+  if (supabase) {
+    const { error } = await supabase.from('receipt_settings').upsert({
+      id: settings.id,
+      show_customer_name: settings.show_customer_name,
+      show_customer_phone: settings.show_customer_phone,
+      show_item_barcode: settings.show_item_barcode,
+      show_item_sku: settings.show_item_sku,
+      show_cashier_name: settings.show_cashier_name,
+      show_branch_name: settings.show_branch_name,
+      show_tax_breakdown: settings.show_tax_breakdown,
+      print_copy_for_customer: settings.print_copy_for_customer,
+      print_copy_for_merchant: settings.print_copy_for_merchant,
+      paper_width: settings.paper_width,
+      created_at: settings.created_at,
+      updated_at: settings.updated_at,
+    });
+    if (error) throw new Error(error.message);
+  }
+  const synced = { ...settings, sync_status: 'synced' as const };
+  await db.put('receipt_settings', synced);
+  return synced;
 }
 
 export async function getReceiptSettings(): Promise<ReceiptSettings | undefined> {
   const db = await getDB();
   return db.get('receipt_settings', 'receipt-settings');
+}
+
+// ============ LEDGER STORE OPERATIONS ============
+
+export interface LedgerEntryRecord {
+  id: string;
+  date: string;
+  entry_type: 'sale' | 'refund' | 'void' | 'installment_payment' | 'loyalty_redemption' | 'income' | 'expense' | 'adjustment' | 'cash_draw' | 'transfer';
+  category?: string;
+  description: string;
+  amount: number;
+  payment_method: string;
+  reference_id?: string;
+  reference_type?: string;
+  customer_id?: string;
+  cashier_id?: string;
+  cashier_name?: string;
+  branch_id?: string;
+  notes?: string;
+  is_manual: boolean;
+  created_at: string;
+  created_by?: string;
+  sync_status: 'pending' | 'synced';
+  local_id?: string;
+}
+
+export interface ExpenseCategoryRecord {
+  id: string;
+  name: string;
+  description?: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+// Ledger entry operations
+export async function saveLedgerEntry(entry: LedgerEntryRecord) {
+  const db = await getDB();
+  await db.put('ledger_entries', entry);
+}
+
+export async function getLedgerEntry(id: string): Promise<LedgerEntryRecord | undefined> {
+  const db = await getDB();
+  return db.get('ledger_entries', id);
+}
+
+export async function getAllLedgerEntries(): Promise<LedgerEntryRecord[]> {
+  const db = await getDB();
+  return db.getAll('ledger_entries');
+}
+
+export async function getLedgerEntriesByType(entryType: string): Promise<LedgerEntryRecord[]> {
+  const db = await getDB();
+  return db.getAllFromIndex('ledger_entries', 'by-type', entryType);
+}
+
+export async function getLedgerEntriesByCategory(category: string): Promise<LedgerEntryRecord[]> {
+  const db = await getDB();
+  return db.getAllFromIndex('ledger_entries', 'by-category', category);
+}
+
+export async function deleteLedgerEntry(id: string) {
+  const db = await getDB();
+  await db.delete('ledger_entries', id);
+}
+
+// Expense category operations
+export async function saveExpenseCategory(category: ExpenseCategoryRecord) {
+  const db = await getDB();
+  await db.put('expense_categories', category);
+}
+
+export async function getExpenseCategory(id: string): Promise<ExpenseCategoryRecord | undefined> {
+  const db = await getDB();
+  return db.get('expense_categories', id);
+}
+
+export async function getAllExpenseCategories(): Promise<ExpenseCategoryRecord[]> {
+  const db = await getDB();
+  return db.getAll('expense_categories');
 }

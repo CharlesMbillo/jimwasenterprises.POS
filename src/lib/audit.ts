@@ -266,7 +266,8 @@ export async function logPriceChanged(
   oldPrice: number,
   newPrice: number,
   reason: string,
-  userId?: string
+  userId?: string,
+  productName?: string
 ): Promise<void> {
   await logAuditEvent({
     eventType: 'PRODUCT_PRICE_CHANGED',
@@ -278,15 +279,14 @@ export async function logPriceChanged(
     userId,
   });
 
-  // Also save to price change history
-  const { savePriceChangeHistory } = await import('./db');
-  const user = userId ? await (await import('./db')).getUser(userId) : await getCurrentUser();
+  const { savePriceChangeHistory, getUser } = await import('./db');
+  const user = userId ? await getUser(userId) : await getCurrentUser();
 
   if (user) {
     await savePriceChangeHistory({
       id: generateId(),
       product_id: productId,
-      product_name: '', // Would need to fetch product name
+      product_name: productName || '',
       old_price: oldPrice,
       new_price: newPrice,
       changed_by_id: user.id,

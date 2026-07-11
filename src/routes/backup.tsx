@@ -13,7 +13,7 @@ import {
   importBackup,
   validateBackup,
 } from '../lib/backup';
-import { syncNow, getSyncState, subscribeToSyncState } from '../lib/sync';
+import { syncNow, getSyncState, subscribeToSyncState, resyncAllLocalProducts } from '../lib/sync';
 import type { BackupData, RestoreOptions, RestoreResult } from '../lib/backup';
 import type { SyncState } from '../lib/sync';
 
@@ -23,6 +23,8 @@ export function BackupPage() {
 
   const [isExporting, setIsExporting] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [isResyncing, setIsResyncing] = useState(false);
+  const [resyncResult, setResyncResult] = useState<{ synced: number; skipped: number; errors: string[] } | null>(null);
   const [restoreOptions, setRestoreOptions] = useState<RestoreOptions>({
     overwriteExisting: true,
     includeAuditLogs: true,
@@ -122,6 +124,77 @@ export function BackupPage() {
       <div>
         <h1 className="text-2xl font-bold text-white">Backup & Restore</h1>
         <p className="text-slate-400">Export and import your POS data</p>
+      </div>
+
+      {/* Resync Local Products */}
+      <div className="bg-slate-800 rounded-xl border border-slate-700 p-6">
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-blue-900/30">
+              <RefreshCw size={24} className="text-blue-400" />
+            </div>
+            <div>
+              <h2 className="text-lg font-semibold text-white">Resync Local Products</h2>
+              <p className="text-sm text-slate-400">Push all local products to cloud database</p>
+            </div>
+          </div>
+          <button
+            onClick={async () => {
+              setIsResyncing(true);
+              setResyncResult(null);
+              try {
+                const result = await resyncAllLocalProducts();
+                setResyncResult(result);
+              } catch (err) {
+                setResyncResult({ synced: 0, skipped: 0, errors: [err instanceof Error ? err.message : 'Unknown error'] });
+              } finally {
+                setIsResyncing(false);
+              }
+            }}
+            disabled={isResyncing || syncState.status === 'offline'}
+            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+          >
+            {isResyncing ? (
+              <>
+                <RefreshCw size={18} className="animate-spin" />
+                Resyncing...
+              </>
+            ) : (
+              <>
+                <RefreshCw size={18} />
+                Resync Products
+              </>
+            )}
+          </button>
+        </div>
+        {resyncResult && (
+          <div className={`rounded-lg p-4 ${
+            resyncResult.errors.length === 0
+              ? 'bg-emerald-900/20 border border-emerald-700'
+              : 'bg-amber-900/20 border border-amber-700'
+          }`}>
+            <div className="grid grid-cols-3 gap-4 text-center mb-2">
+              <div>
+                <p className="text-2xl font-bold text-emerald-400">{resyncResult.synced}</p>
+                <p className="text-xs text-slate-400">Synced</p>
+              </div>
+              <div>
+                <p className="text-2xl font-bold text-slate-400">{resyncResult.skipped}</p>
+                <p className="text-xs text-slate-400">Skipped (already synced)</p>
+              </div>
+              <div>
+                <p className="text-2xl font-bold text-red-400">{resyncResult.errors.length}</p>
+                <p className="text-xs text-slate-400">Errors</p>
+              </div>
+            </div>
+            {resyncResult.errors.length > 0 && (
+              <div className="text-xs text-red-400 mt-2">
+                {resyncResult.errors.slice(0, 3).join('\n')}
+                {resyncResult.errors.length > 3 && `\n... +${resyncResult.errors.length - 3} more`}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Sync Status */}

@@ -3,10 +3,10 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { RoleGuard } from '../context/AuthContext';
-import { SyncMetricsPanel } from '../components/SyncMetricsPanel';
 import {
   Settings, Users, CreditCard, Building, Save, Plus, Edit, Trash2, Eye, EyeOff,
-  Check, X, Smartphone, ToggleLeft, ToggleRight, Shield, RefreshCw, AlertCircle, TrendingUp, Printer
+  Check, X, Smartphone, ToggleLeft, ToggleRight, Shield, RefreshCw, AlertCircle, Clock, Printer, CheckCircle2,
+  Loader2, Cloud, CloudOff
 } from 'lucide-react';
 import {
   BusinessSettings,
@@ -35,11 +35,12 @@ import {
   saveUser,
   getUser,
 } from '../lib/db';
-import { createUser, updateUserRole, updateUserStatus, resetUserPassword } from '../lib/auth';
-import { printTestPage } from '../lib/receipt';
+import { getSupabase } from '../lib/sync';
+import { testPrint } from '../lib/print';
+import { createUser, updateUserRole, updateUserStatus } from '../lib/auth';
 import type { User } from '../lib/security-types';
 
-type SettingsTab = 'general' | 'users' | 'payments' | 'receipt' | 'loyalty' | 'metrics';
+type SettingsTab = 'general' | 'users' | 'payments' | 'receipt' | 'loyalty';
 
 export function SettingsPage() {
   const { user } = useAuth();
@@ -68,14 +69,31 @@ export function SettingsPage() {
   const loadAllSettings = async () => {
     setIsLoading(true);
     try {
-      const [
-        loadedBusiness,
-        loadedMpesa,
-        loadedPayments,
-        loadedLoyalty,
-        loadedReceipt,
-        loadedUsers,
-      ] = await Promise.all([
+      // Try Supabase first (authoritative), fall back to IDB
+      const supabase = getSupabase();
+      let loadedBusiness: BusinessSettings | undefined,
+          loadedMpesa: MpesaSettings | undefined,
+          loadedPayments: PaymentMethodConfig[] = [],
+          loadedLoyalty: LoyaltySettings | undefined,
+          loadedReceipt: ReceiptSettings | undefined;
+
+      if (supabase) {
+        const [biz, mpesa, payments, loyalty, receipt] = await Promise.all([
+          supabase.from('business_settings').select('*').eq('id', 'business-settings').maybeSingle(),
+          supabase.from('mpesa_settings').select('*').eq('id', 'mpesa-settings').maybeSingle(),
+          supabase.from('payment_methods').select('*').order('display_order'),
+          supabase.from('loyalty_settings').select('*').eq('id', 'loyalty-settings').maybeSingle(),
+          supabase.from('receipt_settings').select('*').eq('id', 'receipt-settings').maybeSingle(),
+        ]);
+        loadedBusiness = biz.data ? { ...biz.data, sync_status: 'synced' as const } : undefined;
+        loadedMpesa = mpesa.data ? { ...mpesa.data, sync_status: 'synced' as const } : undefined;
+        loadedPayments = (payments.data ?? []) as PaymentMethodConfig[];
+        loadedLoyalty = loyalty.data ? { ...loyalty.data, sync_status: 'synced' as const } : undefined;
+        loadedReceipt = receipt.data ? { ...receipt.data, sync_status: 'synced' as const } : undefined;
+      }
+
+      // Fall back to IDB if Supabase returned nothing
+      const [idbBusiness, idbMpesa, idbPayments, idbLoyalty, idbReceipt, idbUsers] = await Promise.all([
         getBusinessSettings(),
         getMpesaSettings(),
         getAllPaymentMethods(),
@@ -84,12 +102,13 @@ export function SettingsPage() {
         getAllUsers(),
       ]);
 
-      if (loadedBusiness) setBusinessSettings(loadedBusiness);
-      if (loadedMpesa) setMpesaSettings(loadedMpesa);
-      if (loadedPayments.length > 0) setPaymentMethods(loadedPayments);
-      if (loadedLoyalty) setLoyaltySettings(loadedLoyalty);
-      if (loadedReceipt) setReceiptSettings(loadedReceipt);
-      setUsers(loadedUsers);
+      if (loadedBusiness ?? idbBusiness) setBusinessSettings((loadedBusiness ?? idbBusiness)!);
+      if (loadedMpesa ?? idbMpesa) setMpesaSettings((loadedMpesa ?? idbMpesa)!);
+      const finalPayments = loadedPayments.length ? loadedPayments : idbPayments;
+      if (finalPayments.length > 0) setPaymentMethods(finalPayments);
+      if (loadedLoyalty ?? idbLoyalty) setLoyaltySettings((loadedLoyalty ?? idbLoyalty)!);
+      if (loadedReceipt ?? idbReceipt) setReceiptSettings((loadedReceipt ?? idbReceipt)!);
+      setUsers(idbUsers);
     } catch (error) {
       console.error('Failed to load settings:', error);
     } finally {
@@ -105,11 +124,12 @@ export function SettingsPage() {
   const saveBusiness = async () => {
     setSaving(true);
     try {
-      await saveBusinessSettings({
+      const saved = await saveBusinessSettings({
         ...businessSettings,
         updated_at: new Date().toISOString(),
         sync_status: 'pending',
       });
+      if (saved) setBusinessSettings(saved);
       showMessage('success', 'Business settings saved successfully');
     } catch (error) {
       showMessage('error', 'Failed to save business settings');
@@ -121,13 +141,15 @@ export function SettingsPage() {
   const saveMpesa = async () => {
     setSaving(true);
     try {
-      await saveMpesaSettings({
+      const settingsToSave = {
         ...mpesaSettings,
         last_updated: new Date().toISOString(),
         last_updated_by: user?.id,
         updated_at: new Date().toISOString(),
-        sync_status: 'pending',
-      });
+        sync_status: 'pending' as const,
+      };
+      const saved = await saveMpesaSettings(settingsToSave);
+      setMpesaSettings(saved ?? settingsToSave);
       showMessage('success', 'M-Pesa settings saved successfully');
     } catch (error) {
       showMessage('error', 'Failed to save M-Pesa settings');
@@ -146,11 +168,12 @@ export function SettingsPage() {
   const saveLoyalty = async () => {
     setSaving(true);
     try {
-      await saveLoyaltySettings({
+      const saved = await saveLoyaltySettings({
         ...loyaltySettings,
         updated_at: new Date().toISOString(),
         sync_status: 'pending',
       });
+      if (saved) setLoyaltySettings(saved);
       showMessage('success', 'Loyalty settings saved successfully');
     } catch (error) {
       showMessage('error', 'Failed to save loyalty settings');
@@ -162,11 +185,12 @@ export function SettingsPage() {
   const saveReceipt = async () => {
     setSaving(true);
     try {
-      await saveReceiptSettings({
+      const saved = await saveReceiptSettings({
         ...receiptSettings,
         updated_at: new Date().toISOString(),
         sync_status: 'pending',
       });
+      if (saved) setReceiptSettings(saved);
       showMessage('success', 'Receipt settings saved successfully');
     } catch (error) {
       showMessage('error', 'Failed to save receipt settings');
@@ -181,7 +205,6 @@ export function SettingsPage() {
     { id: 'payments', label: 'Payments', icon: CreditCard },
     { id: 'receipt', label: 'Receipt', icon: Settings },
     { id: 'loyalty', label: 'Loyalty', icon: RefreshCw },
-    { id: 'metrics', label: 'Sync Metrics', icon: TrendingUp },
   ];
 
   if (isLoading) {
@@ -269,13 +292,13 @@ export function SettingsPage() {
             saving={saving}
             showSecret={showMpesaSecret}
             onToggleSecret={() => setShowMpesaSecret(!showMpesaSecret)}
-            message={message}
           />
         )}
 
         {activeTab === 'receipt' && (
           <ReceiptSettingsTab
             settings={receiptSettings}
+            businessSettings={businessSettings}
             onChange={setReceiptSettings}
             onSave={saveReceipt}
             saving={saving}
@@ -289,18 +312,6 @@ export function SettingsPage() {
             onSave={saveLoyalty}
             saving={saving}
           />
-        )}
-
-        {activeTab === 'metrics' && (
-          <RoleGuard allowedRoles={['admin']}>
-            <div className="space-y-4">
-              <div>
-                <h2 className="text-xl font-bold text-white mb-2">Sync Performance Metrics</h2>
-                <p className="text-slate-400 mb-6">Monitor your offline sync operations and system health</p>
-              </div>
-              <SyncMetricsPanel />
-            </div>
-          </RoleGuard>
         )}
       </div>
 
@@ -551,7 +562,6 @@ function PaymentsTab({
   saving,
   showSecret,
   onToggleSecret,
-  message,
 }: {
   mpesaSettings: MpesaSettings;
   paymentMethods: PaymentMethodConfig[];
@@ -561,27 +571,9 @@ function PaymentsTab({
   saving: boolean;
   showSecret: boolean;
   onToggleSecret: () => void;
-  message?: { type: 'success' | 'error'; text: string } | null;
 }) {
   return (
     <div className="space-y-8">
-      {/* Success/Error Messages */}
-      {message && (
-        <div
-          className={`p-4 rounded-lg border flex items-center gap-3 ${
-            message.type === 'success'
-              ? 'bg-emerald-900/30 border-emerald-700 text-emerald-300'
-              : 'bg-red-900/30 border-red-700 text-red-300'
-          }`}
-        >
-          {message.type === 'success' ? (
-            <Check size={20} />
-          ) : (
-            <AlertCircle size={20} />
-          )}
-          <p className="text-sm font-medium">{message.text}</p>
-        </div>
-      )}
       {/* Payment Methods */}
       <div>
         <h2 className="text-lg font-semibold text-white flex items-center gap-2 mb-4">
@@ -618,18 +610,10 @@ function PaymentsTab({
       {/* M-Pesa STK Push Settings */}
       <div>
         <div className="flex items-center justify-between mb-4">
-          <div>
-            <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-              <Smartphone size={20} />
-              M-Pesa STK Push Settings
-            </h2>
-            {mpesaSettings.last_updated && (
-              <p className="text-xs text-slate-400 mt-1">
-                Last updated: {new Date(mpesaSettings.last_updated).toLocaleString()}
-                {mpesaSettings.last_updated_by && ` by user`}
-              </p>
-            )}
-          </div>
+          <h2 className="text-lg font-semibold text-white flex items-center gap-2">
+            <Smartphone size={20} />
+            M-Pesa STK Push Settings
+          </h2>
           <label className="flex items-center gap-2 cursor-pointer">
             <span className="text-slate-400">Enabled</span>
             <button
@@ -645,253 +629,239 @@ function PaymentsTab({
           </label>
         </div>
 
+        {/* Setup status banner */}
+        {mpesaSettings.is_enabled && (() => {
+          const missing = [];
+          if (!mpesaSettings.consumer_key) missing.push('Consumer Key');
+          if (!mpesaSettings.consumer_secret) missing.push('Consumer Secret');
+          if (!mpesaSettings.passkey) missing.push('Passkey');
+          if (!mpesaSettings.short_code && !mpesaSettings.till_number) missing.push('Short Code or Till Number');
+          if (missing.length > 0) {
+            return (
+              <div className="mb-4 flex items-start gap-3 bg-amber-900/30 border border-amber-700 rounded-lg p-3">
+                <AlertCircle size={16} className="text-amber-400 flex-shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-amber-300 text-sm font-medium">Required fields missing</p>
+                  <p className="text-amber-400/80 text-xs mt-0.5">Fill in: {missing.join(', ')}</p>
+                </div>
+              </div>
+            );
+          }
+          return (
+            <div className="mb-4 flex items-center gap-2 bg-emerald-900/20 border border-emerald-700 rounded-lg p-3">
+              <CheckCircle2 size={16} className="text-emerald-400" />
+              <p className="text-emerald-300 text-sm">All required fields configured</p>
+            </div>
+          );
+        })()}
+
         {mpesaSettings.is_enabled && (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm text-slate-400 mb-2">Environment</label>
-                <select
-                  value={mpesaSettings.environment}
-                  onChange={(e) => onMpesaChange({ ...mpesaSettings, environment: e.target.value as 'sandbox' | 'production' })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
-                >
-                  <option value="sandbox">Sandbox (Testing)</option>
-                  <option value="production">Production (Live)</option>
-                </select>
-              </div>
+
+            {/* SECTION 1: Core credentials */}
+            <div className="space-y-4 bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Shield size={15} className="text-emerald-400" />
+                API Credentials
+                <span className="text-[10px] text-red-400 font-normal ml-1">* required for all 4</span>
+              </h3>
 
               <div>
-                <label className="block text-sm text-slate-400 mb-2">Short Code / Paybill</label>
-                <input
-                  type="text"
-                  value={mpesaSettings.short_code}
-                  onChange={(e) => onMpesaChange({ ...mpesaSettings, short_code: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
-                  placeholder="e.g., 174379"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm text-slate-400 mb-2">Till Number (optional)</label>
-                <input
-                  type="text"
-                  value={mpesaSettings.till_number || ''}
-                  onChange={(e) => onMpesaChange({ ...mpesaSettings, till_number: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
-                  placeholder="e.g., 987654"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm text-slate-400 mb-2">Country Code</label>
-                <input
-                  type="text"
-                  value={mpesaSettings.default_phone_country_code}
-                  onChange={(e) => onMpesaChange({ ...mpesaSettings, default_phone_country_code: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
-                  placeholder="254"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-4 pt-4 border-t border-slate-600">
-              <h3 className="text-sm font-medium text-slate-300">API Credentials</h3>
-
-              <div>
-                <label className="block text-sm text-slate-400 mb-2">Consumer Key</label>
+                <label className="block text-sm text-slate-400 mb-1.5">
+                  Consumer Key <span className="text-red-400">*</span>
+                </label>
                 <input
                   type="text"
                   value={mpesaSettings.consumer_key}
                   onChange={(e) => onMpesaChange({ ...mpesaSettings, consumer_key: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none font-mono text-sm"
-                  placeholder="Your consumer key"
+                  className={`w-full px-4 py-3 bg-slate-700 text-white rounded-lg border focus:border-emerald-500 focus:outline-none font-mono text-sm ${
+                    !mpesaSettings.consumer_key ? 'border-amber-600' : 'border-slate-600'
+                  }`}
+                  placeholder="Get from Safaricom Developer Portal"
                 />
               </div>
 
               <div>
-                <label className="block text-sm text-slate-400 mb-2">Consumer Secret</label>
+                <label className="block text-sm text-slate-400 mb-1.5">
+                  Consumer Secret <span className="text-red-400">*</span>
+                </label>
                 <div className="relative">
                   <input
                     type={showSecret ? 'text' : 'password'}
                     value={mpesaSettings.consumer_secret}
                     onChange={(e) => onMpesaChange({ ...mpesaSettings, consumer_secret: e.target.value })}
-                    className="w-full px-4 py-3 pr-12 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none font-mono text-sm"
+                    className={`w-full px-4 py-3 pr-12 bg-slate-700 text-white rounded-lg border focus:border-emerald-500 focus:outline-none font-mono text-sm ${
+                      !mpesaSettings.consumer_secret ? 'border-amber-600' : 'border-slate-600'
+                    }`}
                     placeholder="Your consumer secret"
                   />
-                  <button
-                    type="button"
-                    onClick={onToggleSecret}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                  >
+                  <button type="button" onClick={onToggleSecret} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white">
                     {showSecret ? <EyeOff size={20} /> : <Eye size={20} />}
                   </button>
                 </div>
               </div>
 
               <div>
-                <label className="block text-sm text-slate-400 mb-2">Passkey</label>
+                <label className="block text-sm text-slate-400 mb-1.5">
+                  Passkey <span className="text-red-400">*</span>
+                </label>
                 <input
                   type={showSecret ? 'text' : 'password'}
                   value={mpesaSettings.passkey}
                   onChange={(e) => onMpesaChange({ ...mpesaSettings, passkey: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none font-mono text-sm"
-                  placeholder="Your passkey"
+                  className={`w-full px-4 py-3 bg-slate-700 text-white rounded-lg border focus:border-emerald-500 focus:outline-none font-mono text-sm ${
+                    !mpesaSettings.passkey ? 'border-amber-600' : 'border-slate-600'
+                  }`}
+                  placeholder="From Safaricom portal (Lipa na M-Pesa > Passkey)"
                 />
+                <p className="text-xs text-slate-500 mt-1">Found in Safaricom portal under Lipa na M-Pesa Online</p>
               </div>
             </div>
 
-            <div className="space-y-4 pt-4 border-t border-slate-600">
-              <h3 className="text-sm font-medium text-slate-300">Callback & Timeout URLs</h3>
-              <div className="bg-amber-900/20 border border-amber-700 rounded-lg p-3 space-y-2">
-                <p className="text-xs text-amber-400">
-                  <span className="font-semibold">Important:</span> These URLs receive payment notifications from M-Pesa. Must use HTTPS.
+            {/* SECTION 2: Short code / till */}
+            <div className="space-y-4 bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+              <h3 className="text-sm font-semibold text-white">Business Numbers</h3>
+              <div className="bg-blue-900/20 border border-blue-800 rounded-lg p-3">
+                <p className="text-xs text-blue-300">
+                  <strong>PayBill:</strong> Enter your Paybill number in Short Code, leave Till blank.<br />
+                  <strong>Buy Goods (Till):</strong> Enter your Till number, leave Short Code blank (or same).<br />
+                  If both are set, Till Number takes priority.
                 </p>
-                <div className="text-xs text-amber-300 space-y-1">
-                  <p><span className="font-mono bg-slate-700 px-2 py-1 rounded">Development:</span> https://[ngrok-id].ngrok.io/api/mpesa/callback</p>
-                  <p><span className="font-mono bg-slate-700 px-2 py-1 rounded">Vercel:</span> https://[project].vercel.app/api/mpesa/callback</p>
-                  <p><span className="font-mono bg-slate-700 px-2 py-1 rounded">Self-Hosted:</span> https://your-domain.com/api/mpesa/callback</p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm text-slate-400 mb-1.5">
+                    Short Code / Paybill <span className="text-slate-500 text-xs">(for PayBill)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={mpesaSettings.short_code}
+                    onChange={(e) => onMpesaChange({ ...mpesaSettings, short_code: e.target.value })}
+                    className={`w-full px-4 py-3 bg-slate-700 text-white rounded-lg border focus:border-emerald-500 focus:outline-none ${
+                      !mpesaSettings.short_code && !mpesaSettings.till_number ? 'border-amber-600' : 'border-slate-600'
+                    }`}
+                    placeholder="e.g. 174379"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm text-slate-400 mb-1.5">
+                    Till Number <span className="text-slate-500 text-xs">(for Buy Goods)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={mpesaSettings.till_number || ''}
+                    onChange={(e) => onMpesaChange({ ...mpesaSettings, till_number: e.target.value })}
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                    placeholder="e.g. 987654"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* SECTION 3: Other settings */}
+            <div className="space-y-4 bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+              <h3 className="text-sm font-semibold text-white">Other Settings</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm text-slate-400 mb-1.5">Environment</label>
+                  <select
+                    value={mpesaSettings.environment}
+                    onChange={(e) => onMpesaChange({ ...mpesaSettings, environment: e.target.value as 'sandbox' | 'production' })}
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="sandbox">Sandbox (Testing)</option>
+                    <option value="production">Production (Live)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm text-slate-400 mb-1.5">Default Country Code</label>
+                  <input
+                    type="text"
+                    value={mpesaSettings.default_phone_country_code}
+                    onChange={(e) => onMpesaChange({ ...mpesaSettings, default_phone_country_code: e.target.value })}
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                    placeholder="254"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* SECTION 4: Callback URLs */}
+            <div className="space-y-4 bg-slate-800/50 rounded-xl p-4 border border-slate-700">
+              <h3 className="text-sm font-semibold text-white">Callback URLs</h3>
+              <div className="bg-blue-900/20 border border-blue-800 rounded-lg p-3 text-xs text-blue-300">
+                Leave blank to use auto-generated Supabase URLs (recommended):
+                <div className="mt-2 font-mono text-blue-400/80 break-all space-y-1">
+                  <div><span className="text-emerald-400">Callback:</span> {import.meta.env.VITE_SUPABASE_URL}/functions/v1/mpesa-callback</div>
+                  <div><span className="text-amber-400">Timeout:</span> {import.meta.env.VITE_SUPABASE_URL}/functions/v1/mpesa-timeout</div>
                 </div>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <label className="block text-sm text-slate-400 font-medium">Callback URL</label>
-                    <span className="text-xs bg-emerald-600 text-white px-2 py-0.5 rounded">Payment Success</span>
-                  </div>
+                  <label className="block text-sm text-slate-400 mb-1.5">Custom Callback URL</label>
                   <input
                     type="url"
                     value={mpesaSettings.callback_url || ''}
                     onChange={(e) => onMpesaChange({ ...mpesaSettings, callback_url: e.target.value })}
                     className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none text-sm"
-                    placeholder="https://your-url.com/api/mpesa/callback"
+                    placeholder="Leave empty to use Supabase default"
                   />
-                  <p className="text-xs text-slate-500 mt-2">Receives confirmation when payment is successful</p>
                 </div>
                 <div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <label className="block text-sm text-slate-400 font-medium">Timeout URL</label>
-                    <span className="text-xs bg-red-600 text-white px-2 py-0.5 rounded">Payment Failed/Cancelled</span>
-                  </div>
+                  <label className="block text-sm text-slate-400 mb-1.5">Custom Timeout URL</label>
                   <input
                     type="url"
                     value={mpesaSettings.timeout_url || ''}
                     onChange={(e) => onMpesaChange({ ...mpesaSettings, timeout_url: e.target.value })}
                     className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none text-sm"
-                    placeholder="https://your-url.com/api/mpesa/timeout"
+                    placeholder="Leave empty to use Supabase default"
                   />
-                  <p className="text-xs text-slate-500 mt-2">Receives notification when payment fails, times out, or is cancelled</p>
                 </div>
-              </div>
-              <div className="bg-blue-900/20 border border-blue-700 rounded-lg p-3">
-                <p className="text-xs text-blue-300">
-                  <span className="font-semibold">Need help?</span> See MPESA_URLS_SPECIFICATION.md for exact URLs for your deployment type.
-                </p>
               </div>
             </div>
 
-            <div className="space-y-4 pt-4 border-t border-slate-600">
-              <h3 className="text-sm font-medium text-slate-300">Polling & Callback Settings</h3>
-              <div className="bg-blue-900/20 border border-blue-700 rounded-lg p-3">
-                <p className="text-xs text-blue-400">
-                  Polling automatically checks payment status every 5 seconds as a backup if webhooks fail to arrive.
-                  Maximum polling duration is 5 minutes per transaction.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-sm text-slate-400 mb-2">Polling Enabled</label>
-                  <div className="flex items-center gap-3 p-3 bg-slate-700 rounded-lg">
-                    <input
-                      type="checkbox"
-                      defaultChecked={true}
-                      disabled
-                      className="w-5 h-5"
-                    />
-                    <span className="text-white text-sm">Always enabled (automatic fallback)</span>
+            {/* Save Button with Status */}
+            <div className="pt-4 border-t border-slate-600">
+              <div className="flex items-center justify-between">
+                <div className="flex flex-col gap-1">
+                  {/* Sync Status */}
+                  <div className="flex items-center gap-2">
+                    {mpesaSettings.sync_status === 'synced' ? (
+                      <span className="flex items-center gap-1 text-xs text-emerald-400">
+                        <CheckCircle2 size={14} />
+                        Synced to cloud
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-1 text-xs text-amber-400">
+                        <CloudOff size={14} />
+                        Pending sync
+                      </span>
+                    )}
                   </div>
-                </div>
-
-                <div>
-                  <label className="block text-sm text-slate-400 mb-2">Polling Interval</label>
-                  <div className="flex items-center gap-3 p-3 bg-slate-700 rounded-lg">
-                    <span className="text-white text-sm font-mono">5 seconds</span>
-                    <span className="text-slate-500 text-xs">(fixed)</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-sm text-slate-400 mb-2">Max Polling Duration</label>
-                  <div className="flex items-center gap-3 p-3 bg-slate-700 rounded-lg">
-                    <span className="text-white text-sm font-mono">5 minutes</span>
-                    <span className="text-slate-500 text-xs">(fixed)</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-sm text-slate-400 mb-2">Webhook Timeout</label>
-                  <div className="flex items-center gap-3 p-3 bg-slate-700 rounded-lg">
-                    <span className="text-white text-sm font-mono">30 seconds</span>
-                    <span className="text-slate-500 text-xs">(before polling starts)</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-slate-700 rounded-lg p-3">
-                <p className="text-xs text-slate-400">
-                  <span className="font-medium">How it works:</span> After STK PUSH is initiated, the system starts automatic polling. 
-                  If a webhook callback arrives, polling stops immediately. If no callback within 30 seconds, polling continues 
-                  until payment is confirmed or 5 minutes pass.
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-3 pt-6 border-t border-slate-600">
-              {/* Validation warnings */}
-              {mpesaSettings.is_enabled && (
-                <div className="space-y-2">
-                  {!mpesaSettings.consumer_key && (
-                    <div className="p-3 bg-yellow-900/30 border border-yellow-700 rounded-lg flex items-center gap-2">
-                      <AlertCircle size={18} className="text-yellow-400" />
-                      <p className="text-xs text-yellow-300">Consumer Key is required</p>
-                    </div>
-                  )}
-                  {!mpesaSettings.consumer_secret && (
-                    <div className="p-3 bg-yellow-900/30 border border-yellow-700 rounded-lg flex items-center gap-2">
-                      <AlertCircle size={18} className="text-yellow-400" />
-                      <p className="text-xs text-yellow-300">Consumer Secret is required</p>
-                    </div>
-                  )}
-                  {!mpesaSettings.callback_url && (
-                    <div className="p-3 bg-yellow-900/30 border border-yellow-700 rounded-lg flex items-center gap-2">
-                      <AlertCircle size={18} className="text-yellow-400" />
-                      <p className="text-xs text-yellow-300">Callback URL is required</p>
-                    </div>
-                  )}
-                  {!mpesaSettings.timeout_url && (
-                    <div className="p-3 bg-yellow-900/30 border border-yellow-700 rounded-lg flex items-center gap-2">
-                      <AlertCircle size={18} className="text-yellow-400" />
-                      <p className="text-xs text-yellow-300">Timeout URL is required</p>
+                  {/* Last Updated */}
+                  {mpesaSettings.last_updated && (
+                    <div className="flex items-center gap-1 text-xs text-slate-400">
+                      <Clock size={12} />
+                      <span>
+                        Last saved: {new Date(mpesaSettings.last_updated).toLocaleString()}
+                      </span>
                     </div>
                   )}
                 </div>
-              )}
-              
-              <div className="flex gap-3">
                 <button
                   onClick={onSaveMpesa}
-                  disabled={saving || (mpesaSettings.is_enabled && (!mpesaSettings.consumer_key || !mpesaSettings.consumer_secret || !mpesaSettings.callback_url || !mpesaSettings.timeout_url))}
-                  className="flex-1 py-3 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition disabled:opacity-50 disabled:cursor-not-allowed font-medium flex items-center justify-center gap-2"
+                  disabled={saving}
+                  className="px-6 py-3 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition flex items-center gap-2 disabled:opacity-50"
                 >
                   {saving ? (
                     <>
-                      <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></div>
+                      <Loader2 size={18} className="animate-spin" />
                       Saving...
                     </>
                   ) : (
                     <>
-                      <Save size={20} />
-                      Save M-Pesa Settings
+                      <Cloud size={18} />
+                      Save & Sync to Cloud
                     </>
                   )}
                 </button>
@@ -907,11 +877,13 @@ function PaymentsTab({
 // ============ RECEIPT SETTINGS TAB ============
 function ReceiptSettingsTab({
   settings,
+  businessSettings,
   onChange,
   onSave,
   saving,
 }: {
   settings: ReceiptSettings;
+  businessSettings: BusinessSettings;
   onChange: (s: ReceiptSettings) => void;
   onSave: () => void;
   saving: boolean;
@@ -964,19 +936,18 @@ function ReceiptSettingsTab({
         </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row justify-between gap-3 pt-4 border-t border-slate-700">
+      <div className="flex justify-end pt-4 border-t border-slate-700">
         <button
-          onClick={printTestPage}
-          type="button"
-          className="px-6 py-3 bg-slate-700 text-white rounded-lg hover:bg-slate-600 transition flex items-center justify-center gap-2"
+          onClick={() => testPrint(businessSettings, settings)}
+          className="px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition flex items-center gap-2 mr-3"
         >
           <Printer size={18} />
-          Print Test Page
+          Test Print
         </button>
         <button
           onClick={onSave}
           disabled={saving}
-          className="px-6 py-3 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition flex items-center justify-center gap-2 disabled:opacity-50"
+          className="px-6 py-3 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition flex items-center gap-2 disabled:opacity-50"
         >
           {saving ? (
             <>
@@ -1146,7 +1117,6 @@ function UserModal({
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
 
   const isEditing = !!user;
 
@@ -1160,29 +1130,6 @@ function UserModal({
         // Update existing user
         if (formData.role_code !== user.role_code) {
           await updateUserRole(user.id, formData.role_code as any, currentUserId!);
-        }
-
-        // Handle password change for editing users
-        if (formData.password) {
-          if (formData.password !== formData.confirm_password) {
-            setError('Passwords do not match');
-            setSaving(false);
-            return;
-          }
-
-          if (formData.password.length < 6) {
-            setError('Password must be at least 6 characters');
-            setSaving(false);
-            return;
-          }
-
-          // Reset password as admin
-          const result = await resetUserPassword(user.id, formData.password, currentUserId!);
-          if (!result.success) {
-            setError(result.error || 'Failed to change password');
-            setSaving(false);
-            return;
-          }
         }
       } else {
         // Create new user
@@ -1224,9 +1171,9 @@ function UserModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-slate-800 rounded-xl w-full max-w-md max-h-[90vh] flex flex-col">
-        <div className="flex justify-between items-center mb-6 p-6 border-b border-slate-700">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+      <div className="bg-slate-800 rounded-xl w-full max-w-md p-6">
+        <div className="flex justify-between items-center mb-6">
           <h3 className="text-xl font-bold text-white">
             {isEditing ? 'Edit User' : 'Add New User'}
           </h3>
@@ -1235,15 +1182,14 @@ function UserModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-4">
-          {error && (
-            <div className="flex items-center gap-2 p-3 mb-4 bg-red-900/50 border border-red-700 rounded-lg text-red-300">
-              <AlertCircle size={20} />
-              {error}
-            </div>
-          )}
+        {error && (
+          <div className="flex items-center gap-2 p-3 mb-4 bg-red-900/50 border border-red-700 rounded-lg text-red-300">
+            <AlertCircle size={20} />
+            {error}
+          </div>
+        )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-sm text-slate-400 mb-2">Full Name</label>
             <input
@@ -1294,40 +1240,32 @@ function UserModal({
             </select>
           </div>
 
-          <div>
-            <label className="block text-sm text-slate-400 mb-2">
-              Password {isEditing && <span className="text-xs text-slate-500">(leave blank to keep current)</span>}
-            </label>
-            <div className="relative">
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={formData.password}
-                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                className="w-full px-4 py-3 pr-12 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
-                required={!isEditing}
-                minLength={6}
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-              >
-                {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
-              </button>
-            </div>
-          </div>
+          {!isEditing && (
+            <>
+              <div>
+                <label className="block text-sm text-slate-400 mb-2">Password</label>
+                <input
+                  type="password"
+                  value={formData.password}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  required
+                  minLength={6}
+                />
+              </div>
 
-          <div>
-            <label className="block text-sm text-slate-400 mb-2">Confirm Password</label>
-            <input
-              type={showPassword ? 'text' : 'password'}
-              value={formData.confirm_password}
-              onChange={(e) => setFormData({ ...formData, confirm_password: e.target.value })}
-              className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
-              required={formData.password.length > 0}
-              minLength={6}
-            />
-          </div>
+              <div>
+                <label className="block text-sm text-slate-400 mb-2">Confirm Password</label>
+                <input
+                  type="password"
+                  value={formData.confirm_password}
+                  onChange={(e) => setFormData({ ...formData, confirm_password: e.target.value })}
+                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  required
+                />
+              </div>
+            </>
+          )}
 
           <div className="flex gap-3 pt-4">
             <button
@@ -1345,8 +1283,7 @@ function UserModal({
               {saving ? 'Saving...' : isEditing ? 'Save Changes' : 'Create User'}
             </button>
           </div>
-          </form>
-        </div>
+        </form>
       </div>
     </div>
   );

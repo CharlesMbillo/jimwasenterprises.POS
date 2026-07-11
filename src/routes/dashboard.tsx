@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { TrendingUp, DollarSign, ShoppingCart, Users, CreditCard, Star, Calendar } from 'lucide-react';
 import { getAllTransactions, getAllCustomers, getAllInstallmentPlans, getAllProducts } from '../lib/db';
+import { getTodaySummary, getWeekSummary, getMonthSummary, formatCurrency } from '../lib/ledger';
 import type { Transaction, Customer, InstallmentPlan, Product } from '../lib/types';
 
 export function DashboardPage() {
@@ -27,31 +28,33 @@ export function DashboardPage() {
     setProducts(prodData);
   };
 
-  const getDateRange = () => {
+  const dateRange = useMemo(() => {
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
     switch (timeRange) {
       case 'today':
         return { start: today, end: now };
-      case 'week':
+      case 'week': {
         const weekAgo = new Date(today);
         weekAgo.setDate(weekAgo.getDate() - 7);
         return { start: weekAgo, end: now };
-      case 'month':
+      }
+      case 'month': {
         const monthAgo = new Date(today);
         monthAgo.setMonth(monthAgo.getMonth() - 1);
         return { start: monthAgo, end: now };
+      }
     }
-  };
+  }, [timeRange]);
 
   const filteredTransactions = useMemo(() => {
-    const { start, end } = getDateRange();
     return transactions.filter((tx) => {
+      if (tx.status === 'voided') return false;
       const txDate = new Date(tx.created_at);
-      return txDate >= start && txDate <= end;
+      return txDate >= dateRange.start && txDate <= dateRange.end;
     });
-  }, [transactions, timeRange]);
+  }, [transactions, dateRange]);
 
   const stats = useMemo(() => {
     const totalRevenue = filteredTransactions.reduce((sum, tx) => sum + tx.amount_paid, 0);
@@ -104,9 +107,8 @@ export function DashboardPage() {
 
   const salesByDay = useMemo(() => {
     const dayStats: Record<string, { date: string; revenue: number; count: number }> = {};
-    const { start } = getDateRange();
 
-    for (let d = new Date(start); d <= new Date(); d.setDate(d.getDate() + 1)) {
+    for (let d = new Date(dateRange.start); d <= dateRange.end; d = new Date(d.getTime() + 86400000)) {
       const dateStr = d.toISOString().split('T')[0];
       dayStats[dateStr] = { date: dateStr, revenue: 0, count: 0 };
     }
@@ -120,9 +122,14 @@ export function DashboardPage() {
     });
 
     return Object.values(dayStats).sort((a, b) => a.date.localeCompare(b.date));
-  }, [filteredTransactions, timeRange]);
+  }, [filteredTransactions, dateRange]);
 
   const maxRevenue = Math.max(...salesByDay.map((d) => d.revenue), 1);
+
+  const lowStockProducts = products.filter(
+    (p) => p.stock > 0 && p.stock <= (p.low_stock_alert || 5)
+  );
+  const outOfStockProducts = products.filter((p) => p.stock === 0);
 
   return (
     <div className="space-y-6">
@@ -340,7 +347,7 @@ export function DashboardPage() {
             <p className="text-sm text-slate-400 mb-2">Low Stock ({'<'}=10)</p>
             <div className="space-y-2">
               {products
-                .filter((p) => p.stock > 0 && p.stock <= 10)
+                .filter((p) => p.stock > 0 && p.stock <= (p.low_stock_alert || 5))
                 .slice(0, 5)
                 .map((p) => (
                   <div key={p.id} className="flex items-center justify-between text-sm">

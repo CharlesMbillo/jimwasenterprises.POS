@@ -1,11 +1,23 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Search, Plus, Edit2, Package, AlertTriangle, X, AlertCircle, Loader } from 'lucide-react';
-import { getAllProducts, saveProduct, generateId } from '../lib/db';
-import { syncInsertProduct, syncUpdateProduct } from '../lib/sync';
-import { ActionButton } from '../components/ActionButton';
+import { Search, Plus, Edit2, Package, AlertTriangle, X, Power, AlertCircle, Trash2 } from 'lucide-react';
+import { getAllProducts, saveProduct, deleteProduct, generateId } from '../lib/db';
+import { syncInsertProduct, syncUpdateProduct, syncDeleteProduct } from '../lib/sync';
+import { logProductCreated, logProductUpdated, logPriceChanged } from '../lib/audit';
+import { useAuth, PermissionGuard } from '../context/AuthContext';
+import { useToast } from '../components/Toast';
 import type { Product } from '../lib/types';
 
+interface DuplicateCheck {
+  nameMatch: Product | null;
+  skuMatch: Product | null;
+}
+
+// Normalize for comparison: lowercase, trim, collapse internal whitespace
+const normalizeName = (s: string) => s.toLowerCase().trim().replace(/\s+/g, ' ');
+
 export function ProductsPage() {
+  const { user } = useAuth();
+  const toast = useToast();
   const [products, setProducts] = useState<Product[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
@@ -18,10 +30,9 @@ export function ProductsPage() {
     stock: '',
     category: '',
   });
-  const [isAddingProduct, setIsAddingProduct] = useState(false);
-  const [isUpdatingProduct, setIsUpdatingProduct] = useState(false);
-  const [isTogglingActive, setIsTogglingActive] = useState<string | null>(null);
-  const [operationError, setOperationError] = useState('');
+  const [duplicateWarning, setDuplicateWarning] = useState<DuplicateCheck | null>(null);
+  const [editDuplicateWarning, setEditDuplicateWarning] = useState<DuplicateCheck | null>(null);
+  const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<Product | null>(null);
 
   useEffect(() => {
     loadProducts();
@@ -48,86 +59,149 @@ export function ProductsPage() {
     return products.filter(p => p.stock === 0);
   }, [products]);
 
+  // Check for duplicate products against the provided list (defaults to current state)
+  const checkForDuplicate = (name: string, sku: string, excludeId?: string, list?: Product[]): DuplicateCheck => {
+    const pool = list ?? products;
+    const normedName = normalizeName(name);
+    const skuTrimmed = sku.trim().toLowerCase();
+
+    const nameMatch = pool.find(
+      p => normalizeName(p.name) === normedName && p.id !== excludeId
+    ) || null;
+
+    const skuMatch = skuTrimmed
+      ? pool.find(p => (p.sku?.trim().toLowerCase() ?? '') === skuTrimmed && p.id !== excludeId) || null
+      : null;
+
+    return { nameMatch, skuMatch };
+  };
+
+  // Update duplicate warning when name or SKU changes (Add Modal)
+  useEffect(() => {
+    if (!showAddModal) {
+      setDuplicateWarning(null);
+      return;
+    }
+
+    if (newProduct.name.trim() || newProduct.sku.trim()) {
+      const duplicates = checkForDuplicate(newProduct.name, newProduct.sku);
+      if (duplicates.nameMatch || duplicates.skuMatch) {
+        setDuplicateWarning(duplicates);
+      } else {
+        setDuplicateWarning(null);
+      }
+    } else {
+      setDuplicateWarning(null);
+    }
+  }, [newProduct.name, newProduct.sku, showAddModal, products]);
+
+  // Update duplicate warning when editing (Edit Modal)
+  useEffect(() => {
+    if (!editingProduct) {
+      setEditDuplicateWarning(null);
+      return;
+    }
+
+    if (editingProduct.name.trim() || editingProduct.sku?.trim()) {
+      const duplicates = checkForDuplicate(editingProduct.name, editingProduct.sku || '', editingProduct.id);
+      if (duplicates.nameMatch || duplicates.skuMatch) {
+        setEditDuplicateWarning(duplicates);
+      } else {
+        setEditDuplicateWarning(null);
+      }
+    } else {
+      setEditDuplicateWarning(null);
+    }
+  }, [editingProduct?.name, editingProduct?.sku, editingProduct?.id, products]);
+
+  const handleDeleteProduct = async (product: Product) => {
+    await deleteProduct(product.id);
+    await syncDeleteProduct(product.id);
+    toast.show(`"${product.name}" removed`);
+    setConfirmDeleteProduct(null);
+    loadProducts();
+  };
+
   const handleAddProduct = async () => {
     if (!newProduct.name || !newProduct.price) return;
 
-    setIsAddingProduct(true);
-    setOperationError('');
-    try {
-      const product: Product = {
-        id: generateId(),
-        name: newProduct.name,
-        sku: newProduct.sku || undefined,
-        price: parseFloat(newProduct.price),
-        cost: parseFloat(newProduct.cost) || 0,
-        stock: parseInt(newProduct.stock) || 0,
-        category: newProduct.category || undefined,
-        is_active: true,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        sync_status: 'pending',
-      };
-
-      await saveProduct(product);
-      syncInsertProduct(product);
-      setNewProduct({ name: '', sku: '', price: '', cost: '', stock: '', category: '' });
-      setShowAddModal(false);
-      loadProducts();
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to add product';
-      setOperationError(errorMessage);
-      console.error('[v0] Add product error:', error);
-    } finally {
-      setIsAddingProduct(false);
+    // Always reload from IndexedDB for the freshest data before checking
+    const freshProducts = await getAllProducts();
+    const duplicates = checkForDuplicate(newProduct.name, newProduct.sku, undefined, freshProducts);
+    if (duplicates.nameMatch || duplicates.skuMatch) {
+      toast.show('Cannot add: Product already exists', 'error');
+      // Update warning in UI too
+      setDuplicateWarning(duplicates);
+      return;
     }
+
+    const product: Product = {
+      id: generateId(),
+      name: newProduct.name,
+      sku: newProduct.sku || undefined,
+      price: parseFloat(newProduct.price),
+      cost: parseFloat(newProduct.cost) || 0,
+      stock: parseInt(newProduct.stock) || 0,
+      category: newProduct.category || undefined,
+      is_active: true,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+      sync_status: 'pending',
+    };
+
+    await saveProduct(product);
+    syncInsertProduct(product);
+    await logProductCreated(product.id, product, user?.id);
+    toast.show('Product added successfully');
+    setNewProduct({ name: '', sku: '', price: '', cost: '', stock: '', category: '' });
+    setDuplicateWarning(null);
+    setShowAddModal(false);
+    loadProducts();
   };
 
   const handleUpdateProduct = async () => {
     if (!editingProduct) return;
 
-    setIsUpdatingProduct(true);
-    setOperationError('');
-    try {
-      const updated = {
-        ...editingProduct,
-        updated_at: new Date().toISOString(),
-        sync_status: 'pending' as const,
-      };
-
-      await saveProduct(updated);
-      syncUpdateProduct(updated);
-      setEditingProduct(null);
-      loadProducts();
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to update product';
-      setOperationError(errorMessage);
-      console.error('[v0] Update product error:', error);
-    } finally {
-      setIsUpdatingProduct(false);
+    // Always reload from IndexedDB for the freshest data before checking
+    const freshProducts = await getAllProducts();
+    const duplicates = checkForDuplicate(editingProduct.name, editingProduct.sku || '', editingProduct.id, freshProducts);
+    if (duplicates.nameMatch || duplicates.skuMatch) {
+      toast.show('Cannot update: Duplicate name or SKU exists', 'error');
+      setEditDuplicateWarning(duplicates);
+      return;
     }
+
+    const oldProduct = products.find(p => p.id === editingProduct.id);
+    const updated = {
+      ...editingProduct,
+      updated_at: new Date().toISOString(),
+      sync_status: 'pending' as const,
+    };
+
+    await saveProduct(updated);
+    syncUpdateProduct(updated);
+    await logProductUpdated(updated.id, oldProduct, updated, user?.id);
+    if (oldProduct && oldProduct.price !== updated.price) {
+      await logPriceChanged(updated.id, oldProduct.price, updated.price, 'Price updated via product edit', user?.id);
+    }
+    toast.show('Product updated successfully');
+    setEditingProduct(null);
+    setEditDuplicateWarning(null);
+    loadProducts();
   };
 
   const handleToggleActive = async (product: Product) => {
-    setIsTogglingActive(product.id);
-    setOperationError('');
-    try {
-      const updated = {
-        ...product,
-        is_active: !product.is_active,
-        updated_at: new Date().toISOString(),
-        sync_status: 'pending' as const,
-      };
+    const updated = {
+      ...product,
+      is_active: !product.is_active,
+      updated_at: new Date().toISOString(),
+      sync_status: 'pending' as const,
+    };
 
-      await saveProduct(updated);
-      syncUpdateProduct(updated);
-      loadProducts();
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Failed to toggle product status';
-      setOperationError(errorMessage);
-      console.error('[v0] Toggle active error:', error);
-    } finally {
-      setIsTogglingActive(null);
-    }
+    await saveProduct(updated);
+    syncUpdateProduct(updated);
+    toast.show(`Product ${updated.is_active ? 'activated' : 'deactivated'}`);
+    loadProducts();
   };
 
   const totalValue = useMemo(() => {
@@ -204,13 +278,15 @@ export function ProductsPage() {
             className="w-full pl-10 pr-4 py-3 bg-slate-800 text-white rounded-lg border border-slate-700 focus:border-emerald-500 focus:outline-none"
           />
         </div>
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="px-4 py-3 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition flex items-center gap-2"
-        >
-          <Plus size={20} />
-          Add Product
-        </button>
+        <PermissionGuard permission="inventory.create" fallback={<span />}>
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="px-4 py-3 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition flex items-center gap-2"
+          >
+            <Plus size={20} />
+            Add Product
+          </button>
+        </PermissionGuard>
       </div>
 
       {/* Low Stock Alert */}
@@ -302,24 +378,27 @@ export function ProductsPage() {
                     <button
                       onClick={() => setEditingProduct(product)}
                       className="p-2 text-slate-400 hover:text-white hover:bg-slate-600 rounded transition"
+                      title="Edit"
                     >
                       <Edit2 size={16} />
                     </button>
                     <button
                       onClick={() => handleToggleActive(product)}
-                      disabled={isTogglingActive === product.id}
                       className={`p-2 rounded transition ${
                         product.is_active
                           ? 'text-emerald-400 hover:bg-slate-600'
                           : 'text-red-400 hover:bg-slate-600'
-                      } disabled:opacity-50 disabled:cursor-not-allowed`}
+                      }`}
                       title={product.is_active ? 'Deactivate' : 'Activate'}
                     >
-                      {isTogglingActive === product.id ? (
-                        <Loader size={16} className="animate-spin" />
-                      ) : (
-                        <Package size={16} />
-                      )}
+                      <Power size={16} />
+                    </button>
+                    <button
+                      onClick={() => setConfirmDeleteProduct(product)}
+                      className="p-2 text-slate-500 hover:text-red-400 hover:bg-slate-600 rounded transition"
+                      title="Delete permanently"
+                    >
+                      <Trash2 size={16} />
                     </button>
                   </div>
                 </td>
@@ -343,26 +422,37 @@ export function ProductsPage() {
           <div className="bg-slate-800 rounded-xl w-full max-w-md p-6">
             <div className="flex justify-between items-center mb-6">
               <h3 className="text-xl font-bold text-white">Add Product</h3>
-              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-white">
+              <button onClick={() => { setShowAddModal(false); setDuplicateWarning(null); }} className="text-slate-400 hover:text-white">
                 <X size={24} />
               </button>
             </div>
 
-            <div className="space-y-4">
-              {operationError && (
-                <div className="flex items-center gap-2 p-3 bg-red-900/50 border border-red-700 rounded-lg text-red-300">
-                  <AlertCircle size={20} />
-                  <span>{operationError}</span>
+            {/* Duplicate Warning */}
+            {duplicateWarning && (duplicateWarning.nameMatch || duplicateWarning.skuMatch) && (
+              <div className="mb-4 p-3 bg-red-900/30 border border-red-700 rounded-lg">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="text-red-400 mt-0.5 flex-shrink-0" size={18} />
+                  <div className="text-sm text-red-300">
+                    <p className="font-medium mb-1">Duplicate product detected!</p>
+                    {duplicateWarning.nameMatch && (
+                      <p className="text-red-200">A product with name "{duplicateWarning.nameMatch.name}" already exists.</p>
+                    )}
+                    {duplicateWarning.skuMatch && (
+                      <p className="text-red-200">SKU "{duplicateWarning.skuMatch.sku}" is already used by "{duplicateWarning.skuMatch.name}".</p>
+                    )}
+                  </div>
                 </div>
-              )}
+              </div>
+            )}
+
+            <div className="space-y-4">
               <div>
                 <label className="text-sm text-slate-400 block mb-2">Name *</label>
                 <input
                   type="text"
                   value={newProduct.name}
                   onChange={(e) => setNewProduct({ ...newProduct, name: e.target.value })}
-                  disabled={isAddingProduct}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+                  className={`w-full px-4 py-3 bg-slate-700 text-white rounded-lg border ${duplicateWarning?.nameMatch ? 'border-red-500' : 'border-slate-600'} focus:border-emerald-500 focus:outline-none`}
                 />
               </div>
               <div>
@@ -371,8 +461,7 @@ export function ProductsPage() {
                   type="text"
                   value={newProduct.sku}
                   onChange={(e) => setNewProduct({ ...newProduct, sku: e.target.value })}
-                  disabled={isAddingProduct}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+                  className={`w-full px-4 py-3 bg-slate-700 text-white rounded-lg border ${duplicateWarning?.skuMatch ? 'border-red-500' : 'border-slate-600'} focus:border-emerald-500 focus:outline-none`}
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
@@ -382,8 +471,7 @@ export function ProductsPage() {
                     type="number"
                     value={newProduct.price}
                     onChange={(e) => setNewProduct({ ...newProduct, price: e.target.value })}
-                    disabled={isAddingProduct}
-                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -392,8 +480,7 @@ export function ProductsPage() {
                     type="number"
                     value={newProduct.cost}
                     onChange={(e) => setNewProduct({ ...newProduct, cost: e.target.value })}
-                    disabled={isAddingProduct}
-                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
               </div>
@@ -404,8 +491,7 @@ export function ProductsPage() {
                     type="number"
                     value={newProduct.stock}
                     onChange={(e) => setNewProduct({ ...newProduct, stock: e.target.value })}
-                    disabled={isAddingProduct}
-                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -414,22 +500,51 @@ export function ProductsPage() {
                     type="text"
                     value={newProduct.category}
                     onChange={(e) => setNewProduct({ ...newProduct, category: e.target.value })}
-                    disabled={isAddingProduct}
-                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
               </div>
 
-              <ActionButton
+              <button
                 onClick={handleAddProduct}
-                loading={isAddingProduct}
-                loadingText="Adding..."
-                disabled={!newProduct.name || !newProduct.price}
-                variant="primary"
-                fullWidth
+                disabled={!newProduct.name || !newProduct.price || !!(duplicateWarning && (duplicateWarning.nameMatch || duplicateWarning.skuMatch))}
+                className="w-full py-3 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition disabled:opacity-50"
               >
                 Add Product
-              </ActionButton>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {confirmDeleteProduct && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-slate-800 rounded-xl w-full max-w-sm p-6">
+            <div className="flex items-start gap-4 mb-6">
+              <div className="w-10 h-10 flex-shrink-0 rounded-full bg-red-600/20 flex items-center justify-center">
+                <Trash2 className="text-red-400" size={20} />
+              </div>
+              <div>
+                <h3 className="text-lg font-semibold text-white">Delete Product</h3>
+                <p className="text-slate-400 text-sm mt-1">
+                  Permanently delete <span className="text-white font-medium">"{confirmDeleteProduct.name}"</span>? This cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setConfirmDeleteProduct(null)}
+                className="flex-1 py-2.5 bg-slate-700 text-white rounded-lg hover:bg-slate-600 transition text-sm"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => handleDeleteProduct(confirmDeleteProduct)}
+                className="flex-1 py-2.5 bg-red-600 text-white rounded-lg hover:bg-red-700 transition text-sm font-medium"
+              >
+                Delete
+              </button>
             </div>
           </div>
         </div>
@@ -441,10 +556,28 @@ export function ProductsPage() {
           <div className="bg-slate-800 rounded-xl w-full max-w-md p-6">
             <div className="flex justify-between items-center mb-6">
               <h3 className="text-xl font-bold text-white">Edit Product</h3>
-              <button onClick={() => setEditingProduct(null)} className="text-slate-400 hover:text-white">
+              <button onClick={() => { setEditingProduct(null); setEditDuplicateWarning(null); }} className="text-slate-400 hover:text-white">
                 <X size={24} />
               </button>
             </div>
+
+            {/* Duplicate Warning */}
+            {editDuplicateWarning && (editDuplicateWarning.nameMatch || editDuplicateWarning.skuMatch) && (
+              <div className="mb-4 p-3 bg-red-900/30 border border-red-700 rounded-lg">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="text-red-400 mt-0.5 flex-shrink-0" size={18} />
+                  <div className="text-sm text-red-300">
+                    <p className="font-medium mb-1">Duplicate product detected!</p>
+                    {editDuplicateWarning.nameMatch && (
+                      <p className="text-red-200">A product with name "{editDuplicateWarning.nameMatch.name}" already exists.</p>
+                    )}
+                    {editDuplicateWarning.skuMatch && (
+                      <p className="text-red-200">SKU "{editDuplicateWarning.skuMatch.sku}" is already used by "{editDuplicateWarning.skuMatch.name}".</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="space-y-4">
               <div>
@@ -453,7 +586,7 @@ export function ProductsPage() {
                   type="text"
                   value={editingProduct.name}
                   onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  className={`w-full px-4 py-3 bg-slate-700 text-white rounded-lg border ${editDuplicateWarning?.nameMatch ? 'border-red-500' : 'border-slate-600'} focus:border-emerald-500 focus:outline-none`}
                 />
               </div>
               <div>
@@ -462,7 +595,7 @@ export function ProductsPage() {
                   type="text"
                   value={editingProduct.sku || ''}
                   onChange={(e) => setEditingProduct({ ...editingProduct, sku: e.target.value })}
-                  className="w-full px-4 py-3 bg-slate-700 text-white rounded-lg border border-slate-600 focus:border-emerald-500 focus:outline-none"
+                  className={`w-full px-4 py-3 bg-slate-700 text-white rounded-lg border ${editDuplicateWarning?.skuMatch ? 'border-red-500' : 'border-slate-600'} focus:border-emerald-500 focus:outline-none`}
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
@@ -506,16 +639,13 @@ export function ProductsPage() {
                 </div>
               </div>
 
-              <ActionButton
+              <button
                 onClick={handleUpdateProduct}
-                loading={isUpdatingProduct}
-                loadingText="Updating..."
-                disabled={!editingProduct.name}
-                variant="primary"
-                fullWidth
+                disabled={!editingProduct.name || !!(editDuplicateWarning && (editDuplicateWarning.nameMatch || editDuplicateWarning.skuMatch))}
+                className="w-full py-3 bg-emerald-600 text-white rounded-lg font-medium hover:bg-emerald-700 transition disabled:opacity-50"
               >
                 Update Product
-              </ActionButton>
+              </button>
             </div>
           </div>
         </div>

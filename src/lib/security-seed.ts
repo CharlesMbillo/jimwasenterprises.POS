@@ -1,6 +1,6 @@
 // Security Seed Data - Initialize default roles, permissions, and admin user
 
-import { generateId, saveRole, savePermission, saveUser, getRoleByCode, getUserByUsername, getAllRoles, getAllPermissions, getAllUsers } from './db';
+import { generateId, saveRole, savePermission, saveUser, getRoleByCode, getUserByUsername, getAllRoles, getAllPermissions, getDB } from './db';
 import { PERMISSIONS, DEFAULT_ROLE_PERMISSIONS, type Role, type Permission, type User, type RoleCode } from './security-types';
 
 // Simple password hashing (same as auth.ts)
@@ -13,113 +13,91 @@ async function hashPassword(password: string): Promise<string> {
 }
 
 export async function isSecurityInitialized(): Promise<boolean> {
-  try {
-    const roles = await getAllRoles();
-    return roles.length > 0;
-  } catch (error) {
-    console.error('[v0] Error checking security initialization:', error);
-    return false;
-  }
+  const roles = await getAllRoles();
+  return roles.length > 0;
 }
-
-// In-flight guard: ensures seeding runs exactly once even when called
-// concurrently (e.g. React StrictMode invoking effects twice on mount).
-let initPromise: Promise<void> | null = null;
 
 export async function initializeSecurityData(): Promise<void> {
-  if (initPromise) {
-    return initPromise;
+  console.log('Checking security initialization...');
+
+  const db = await getDB();
+
+  // Initialize permissions (only if not exists)
+  const existingPerms = await getAllPermissions();
+  if (existingPerms.length === 0) {
+    console.log('Initializing permissions...');
+    const now = new Date().toISOString();
+    for (const perm of PERMISSIONS) {
+      const permission: Permission = {
+        ...perm,
+        created_at: now,
+      };
+      await savePermission(permission);
+    }
   }
 
-  initPromise = doInitializeSecurityData().catch((error) => {
-    // Reset on failure so a later attempt (e.g. Retry) can run again.
-    initPromise = null;
-    throw error;
-  });
+  // Initialize roles (only if not exists)
+  const existingRoles = await getAllRoles();
+  if (existingRoles.length === 0) {
+    console.log('Initializing roles...');
+    const now = new Date().toISOString();
+    const roleData: Array<{ code: RoleCode; name: string; description: string }> = [
+      { code: 'admin', name: 'Administrator', description: 'Full system access with all permissions' },
+      { code: 'manager', name: 'Manager', description: 'Store manager with sales, inventory, and approval permissions' },
+      { code: 'cashier', name: 'Cashier', description: 'Cashier with basic sales and customer permissions' },
+    ];
 
-  return initPromise;
-}
+    for (const rd of roleData) {
+      const role: Role = {
+        id: generateId(),
+        code: rd.code,
+        name: rd.name,
+        description: rd.description,
+        permissions: DEFAULT_ROLE_PERMISSIONS[rd.code],
+        is_system: true,
+        created_at: now,
+        updated_at: now,
+        sync_status: 'synced',
+      };
+      await saveRole(role);
+    }
+  }
 
-async function doInitializeSecurityData(): Promise<void> {
-  try {
-    // Check if already initialized
-    if (await isSecurityInitialized()) {
-      console.log('[v0] Security data already initialized');
+  // Create default admin user (only if not exists)
+  const existingAdmin = await getUserByUsername('admin');
+  if (!existingAdmin) {
+    console.log('Creating default admin user...');
+    const adminRole = await getRoleByCode('admin');
+    if (!adminRole) {
+      console.error('Admin role not found - cannot create admin user');
       return;
     }
 
-    console.log('[v0] Initializing security data...');
+    const now = new Date().toISOString();
+    const defaultPassword = 'admin123'; // Should be changed on first login
+    const passwordHash = await hashPassword(defaultPassword);
 
-  // Initialize permissions
-  const now = new Date().toISOString();
-  for (const perm of PERMISSIONS) {
-    const permission: Permission = {
-      ...perm,
-      created_at: now,
-    };
-    await savePermission(permission);
-  }
-
-  // Initialize roles
-  const roleData: Array<{ code: RoleCode; name: string; description: string }> = [
-    { code: 'admin', name: 'Administrator', description: 'Full system access with all permissions' },
-    { code: 'manager', name: 'Manager', description: 'Store manager with sales, inventory, and approval permissions' },
-    { code: 'cashier', name: 'Cashier', description: 'Cashier with basic sales and customer permissions' },
-  ];
-
-  for (const rd of roleData) {
-    // Skip if a role with this code already exists (guards against
-    // partial/duplicate seeding that would violate the unique 'by-code' index).
-    const existingRole = await getRoleByCode(rd.code);
-    if (existingRole) continue;
-
-    const role: Role = {
+    const adminUser: User = {
       id: generateId(),
-      code: rd.code,
-      name: rd.name,
-      description: rd.description,
-      permissions: DEFAULT_ROLE_PERMISSIONS[rd.code],
-      is_system: true,
+      username: 'admin',
+      email: 'admin@jimwas.com',
+      password_hash: passwordHash,
+      full_name: 'System Administrator',
+      role_id: adminRole.id,
+      role_code: 'admin',
+      is_active: true,
+      failed_login_attempts: 0,
       created_at: now,
       updated_at: now,
-      sync_status: 'synced',
+      sync_status: 'pending',
     };
-    await saveRole(role);
+
+    await saveUser(adminUser);
+    console.log('Default admin user created: admin / admin123');
+    console.log('IMPORTANT: Change the default admin password immediately!');
   }
 
-  // Create default admin user
-  const adminRole = await getRoleByCode('admin');
-  if (!adminRole) {
-    throw new Error('Failed to create admin role');
-  }
-
-  const defaultPassword = 'admin123'; // Should be changed on first login
-  const passwordHash = await hashPassword(defaultPassword);
-
-  const adminUser: User = {
-    id: generateId(),
-    username: 'admin',
-    email: 'admin@jimwas.com',
-    password_hash: passwordHash,
-    full_name: 'System Administrator',
-    role_id: adminRole.id,
-    role_code: 'admin',
-    is_active: true,
-    failed_login_attempts: 0,
-    created_at: now,
-    updated_at: now,
-    sync_status: 'pending',
-  };
-
-  await saveUser(adminUser);
-
-    console.log('[v0] Security data initialized successfully');
-    console.log('[v0] Default admin user: admin / admin123');
-    console.log('[v0] IMPORTANT: Change the default admin password immediately!');
-  } catch (error) {
-    console.error('[v0] Security initialization error:', error);
-    throw error;
-  }
+  console.log('Security data check complete');
 }
 
 export async function createDefaultBranchManager(branchId?: string): Promise<void> {

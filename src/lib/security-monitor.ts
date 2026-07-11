@@ -3,6 +3,16 @@
 import { generateId, saveSecurityEvent, getAllSecurityEvents, getSecurityEventsByUser, getUnresolvedSecurityEvents, getAllAuditLogs, getLoginHistoryByUser, getAllLoginHistory, getApprovalRequestsByStatus, getVoidRequestsByStatus, getRefundRequestsByStatus, getAllPriceChangeHistory, getAllStockAdjustments } from './db';
 import type { SecurityEvent, SecurityEventType, SecurityEventSeverity } from './security-types';
 
+function safeParseJson(json: string | null | undefined): Record<string, unknown> {
+  if (!json) return {};
+  try {
+    const parsed = JSON.parse(json);
+    return typeof parsed === 'object' && parsed !== null ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 // Thresholds for detecting suspicious activity
 const THRESHOLDS = {
   failedLoginsHour: 3,
@@ -71,7 +81,7 @@ export async function resolveSecurityEvent(
     resolved_by: resolvedBy,
     resolved_at: now,
     metadata: JSON.stringify({
-      ...JSON.parse(event.metadata),
+      ...(safeParseJson(event.metadata)),
       resolved_by_name: resolver?.full_name,
       resolution_notes: notes,
     }),
@@ -351,7 +361,7 @@ export function shouldTriggerAlert(
   data: Record<string, unknown>
 ): { shouldAlert: boolean; severity: SecurityEventSeverity } {
   switch (actionType) {
-    case 'REFUND':
+    case 'REFUND': {
       const refundAmount = data.refundAmount as number;
       if (refundAmount >= THRESHOLDS.largeRefundAmount) {
         return { shouldAlert: true, severity: 'high' };
@@ -360,8 +370,9 @@ export function shouldTriggerAlert(
         return { shouldAlert: true, severity: 'medium' };
       }
       return { shouldAlert: false, severity: 'low' };
+    }
 
-    case 'STOCK_ADJUSTMENT':
+    case 'STOCK_ADJUSTMENT': {
       const adjustmentQty = Math.abs(data.delta as number);
       if (adjustmentQty >= THRESHOLDS.largeStockAdjustment) {
         return { shouldAlert: true, severity: 'high' };
@@ -370,8 +381,9 @@ export function shouldTriggerAlert(
         return { shouldAlert: true, severity: 'medium' };
       }
       return { shouldAlert: false, severity: 'low' };
+    }
 
-    case 'PRICE_CHANGE':
+    case 'PRICE_CHANGE': {
       const oldPrice = data.oldPrice as number;
       const newPrice = data.newPrice as number;
       const percentChange = Math.abs((newPrice - oldPrice) / oldPrice * 100);
@@ -382,6 +394,7 @@ export function shouldTriggerAlert(
         return { shouldAlert: true, severity: 'medium' };
       }
       return { shouldAlert: false, severity: 'low' };
+    }
 
     default:
       return { shouldAlert: false, severity: 'low' };

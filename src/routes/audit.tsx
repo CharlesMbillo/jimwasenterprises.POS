@@ -1,7 +1,6 @@
 // Audit Page - View and filter audit logs
 
 import { useState, useEffect } from 'react';
-import { useAuth } from '../context/AuthContext';
 import { RoleGuard } from '../context/AuthContext';
 import {
   FileText, Filter, Calendar, User, Package, ShoppingCart, Users as UsersIcon,
@@ -10,8 +9,13 @@ import {
 import { getAuditLogs, getAuditSummary } from '../lib/audit';
 import type { AuditLog, AuditEventType } from '../lib/security-types';
 
+interface AuditLogFilters {
+  dateFrom?: string;
+  dateTo?: string;
+  eventType?: AuditEventType;
+}
+
 export function AuditPage() {
-  const { user } = useAuth();
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [expandedLog, setExpandedLog] = useState<string | null>(null);
